@@ -4,7 +4,7 @@ reference =
 configure = --prob=disk_planet --coord=spherical_polar
 
 <job>
-problem_id  = /scratch/phn2956/disk-planet11/disk      # problem ID: basename of output filenames
+problem_id  = /scratch/phn2956/disk-planet12/disk      # problem ID: basename of output filenames
 
 <output1> 
 file_type   = hdf5      # default: vtk output
@@ -24,20 +24,20 @@ dt          = 125.6 # 3140      # time increment between outputs
 file_type   = hdf5
 variable    = user_out_var  # (or ``uov''; user-defined output variables)
 dt          = 3.14
-ghost_zones = 1            # 1 == include ghost zones in output
+ghost_zones = 0            # 1 == include ghost zones in output
 
 <time>
 cfl_number  = 0.3       # The Courant, Friedrichs, & Lewy (CFL) Number
 nlim        = -1        # cycle limit
 tlim        = 314.  # 3140.      # time limit; 6280 in Jiaru's sim
 integrator  = rk2 # vl2       # time integration algorithm
-xorder      = 2         # order of spatial reconstruction
+xorder      = 2         # order of spatial reconstruction (2=PLM)
 ncycle_out  = 100         # interval for stdout summary info
 
 <mesh> # (x1,x2,x3) = (R, theta, phi)
 nx1         = 40 # 256       # Number of zones in X1-direction
 x1min       = 0.5 # 0.3       # minimum value of X1
-x1max       = 3.0 # 3.68      # maximum value of X1
+x1max       = 2.0 # 3.68      # maximum value of X1
 ix1_bc      = user      # Inner-X1 boundary condition flag
 ox1_bc      = user      # Outer-X1 boundary condition flag
 # for logarithmic spacing, use x1rat = (x1max/x1min)^(1/nx1)
@@ -98,6 +98,10 @@ alpha_const = 0.01 # 0.019 # 0.2 # 0.05
 ## params for custom initial gap profile
 gap_file = "gap_Profile.dat"
 use_gap = false # true
+run_jiaru_type = false
+
+## turn on/off extrapolated BCs
+extrap_BCs = true
 
 ## params for "basic" gap profile
 R_gap = 1.0 # center of gap
