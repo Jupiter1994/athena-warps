@@ -1,0 +1,96 @@
+# Configured outputs
+Makefile
+src/defs.hpp
+configure.log
+
+# Object and binary directories
+obj/
+bin/
+
+# Compiled object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Compiled dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Compiled static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+athena
+
+# Athena output files
+*.tab
+*.vtk
+*.athdf*
+*.hst
+*.rst
+meshtest.dat
+
+# Visualization package files
+.smhist
+
+# Mac OS metadata
+.DS_Store
+
+# vscode files
+.vscode/
+
+# editor temp files
+*~
+*.swp
+
+# Gcov: GCC coverage testing tool- data files
+*.gcno
+*.gcda
+
+# Gcov log files
+*.gcov
+
+# Lcov: graphical frontend for Gcov- tracefiles
+*.info
+
+# genhtml test case description format produced by gendesc
+*.desc
+
+# compiled doxygen file
+doc/doxy*
+
+# exclude most athena-related things
+.codecov.yml
+.github/
+.github_changelog_generator
+CHANGELOG.md
+CITATION.cff
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+CPPLINT.cfg
+LICENSE
+Makefile.in
+README.md
+configure.py
+doc/
+inputs/
+setup.cfg
+src/
+tst/
+vis/
+*.toml
+
+# include custom problem generators
+!src/pgen/disk*.cpp
+
+# exclude debugging files
+*.err # slurm error files
+compilation-log.txt # dump for Athena compilation result
