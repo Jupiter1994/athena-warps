@@ -12,9 +12,9 @@
 #SBATCH --mail-user=jupiterding2029@u.northwestern.edu
 #SBATCH --constraint=quest13 ## only use new-generation cores
 
-module load intel/2024.0
-module load mpi/intel-mpi-5.1.3.258
-module load hdf5/1.10.7-openmpi-intel-2021.4.0
+#module load intel/2024.0
+#module load mpi/intel-mpi-5.1.3.258
+#module load hdf5/1.10.7-openmpi-intel-2021.4.0
 
 # mpiexec -n ${SLURM_NTASKS} ../../bin/athena -i athinput.disk_planet
 mpiexec -n ${SLURM_NTASKS} ../../bin/athena -r /scratch/phn2956/disk-planet9/disk.00001.rst

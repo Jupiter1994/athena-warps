@@ -4,54 +4,54 @@ reference =
 configure = --prob=disk_planet --coord=spherical_polar
 
 <job>
-problem_id  = /scratch/phn2956/disk-planet12/disk      # problem ID: basename of output filenames
+problem_id  = /scratch/phn2956/disk-planet11e/disk      # problem ID: basename of output filenames
 
 <output1> 
 file_type   = hdf5      # default: vtk output
 variable    = prim      # prim or cons
-dt          = 3.14      # 31.4      # time increment between outputs
+dt          = 31.4      # 31.4      # time increment between outputs
 ghost_zones = 1        # default = 0/false (ie, don't include ghost zones) 
 
 <output2>
 file_type   = hst       # History data dump
-dt          = .314      # 3.14    # time increment between outputs
+dt          = 3.14      # 3.14    # time increment between outputs
 
 <output3>
 file_type   = rst       # Restart data dump
-dt          = 125.6 # 3140      # time increment between outputs
+dt          = 3140 # 3140      # time increment between outputs
 
 <output4>
 file_type   = hdf5
 variable    = user_out_var  # (or ``uov''; user-defined output variables)
-dt          = 3.14
+dt          = 31.4
 ghost_zones = 0            # 1 == include ghost zones in output
 
 <time>
 cfl_number  = 0.3       # The Courant, Friedrichs, & Lewy (CFL) Number
 nlim        = -1        # cycle limit
-tlim        = 314.  # 3140.      # time limit; 6280 in Jiaru's sim
+tlim        = 3140.  # 3140.      # time limit; 6280 in Jiaru's sim
 integrator  = rk2 # vl2       # time integration algorithm
 xorder      = 2         # order of spatial reconstruction (2=PLM)
 ncycle_out  = 100         # interval for stdout summary info
 
 <mesh> # (x1,x2,x3) = (R, theta, phi)
-nx1         = 40 # 256       # Number of zones in X1-direction
+nx1         = 20 # 256       # Number of zones in X1-direction
 x1min       = 0.5 # 0.3       # minimum value of X1
-x1max       = 2.0 # 3.68      # maximum value of X1
+x1max       = 1.0 # 3.68      # maximum value of X1
 ix1_bc      = user      # Inner-X1 boundary condition flag
 ox1_bc      = user      # Outer-X1 boundary condition flag
 # for logarithmic spacing, use x1rat = (x1max/x1min)^(1/nx1)
 # (raises warning if >1.1)
 # x1rat       = 1.01977808858 # 1.009840625336 # 1.01088928605         # non-uniform grid ratio
 
-nx2         = 72 # 256        # Number of zones in X2-direction
+nx2         = 40 # 256        # Number of zones in X2-direction
 # theta half-width = 5c_s = 0.25; pi/2 = 1.5708; extend both limits by W_out
-x2min       = 1.3208 # 1.3308    # 1.3208    # minimum value of X2
-x2max       = 1.8208 # 1.8108    # 1.8208    # maximum value of X2
+x2min       = 1.3708 # 1.3308    # 1.3208    # minimum value of X2
+x2max       = 1.7708 # 1.8108    # 1.8208    # maximum value of X2
 ix2_bc      = reflecting      # Inner-X2 boundary condition flag
 ox2_bc      = reflecting      # Outer-X2 boundary condition flag
 
-nx3         = 40 # 260            # Number of zones in X3-direction
+nx3         = 2 # 260            # Number of zones in X3-direction
 x3min       = 0.0            # minimum value of X3
 x3max       = 6.2831853071795862  # maximum value of X3
 ix3_bc      = periodic       # Inner-X3 boundary condition flag
@@ -60,9 +60,9 @@ ox3_bc      = periodic       # Outer-X3 boundary condition flag
 # refinement  = None
 
 <meshblock>
-nx1        = 20 # 32        # Number of zones per MeshBlock in X1-direction
-nx2        = 24 # 32        # Number of zones per MeshBlock in X2-direction
-nx3        = 20 # 20 # 20        # Number of zones per MeshBlock in X3-direction
+nx1        = 10 # 32        # Number of zones per MeshBlock in X1-direction
+nx2        = 10 # 18 # 32        # Number of zones per MeshBlock in X2-direction
+nx3        = 2 # 20 # 20        # Number of zones per MeshBlock in X3-direction
 
 <hydro>
 gamma           = 1.66666667 # gamma = C_p/C_v
@@ -93,7 +93,7 @@ W_out       = 0. # 0.1 # 0.033 # 0.04 # 0. # note: I rotate disk around the y-ax
 
 ## Shakura-Sunyaev viscosity parameter
 # alpha_0 = 0.001
-alpha_const = 0.01 # 0.019 # 0.2 # 0.05
+alpha_const = 0.1 # 0.01 # 0.019 # 0.2 # 0.05
 
 ## params for custom initial gap profile
 gap_file = "gap_Profile.dat"
@@ -101,7 +101,7 @@ use_gap = false # true
 run_jiaru_type = false
 
 ## turn on/off extrapolated BCs
-extrap_BCs = true
+extrap_BCs = false # true
 
 ## params for "basic" gap profile
 R_gap = 1.0 # center of gap

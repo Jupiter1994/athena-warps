@@ -944,6 +944,18 @@ void RotateAroundY(Real &x, Real &y, Real &z, Real beta) {
   return;
 }
 
+//----------------------------------------------------------------------------------------
+//! computes cylindrical radial velocity (v_R) for a 3D disk in steady-state, given the
+// disk-frame coordinates (rad, phi, z)
+
+Real VRProfileCyl(const Real rad, const Real phi, const Real z) {
+  Real p_over_r = PoverR(rad, phi, z);
+  Real vK = std::sqrt(gm0/rad);
+  Real z_over_H = z / std::sqrt(p_over_r) * (vK/rad); // H=cs/Omega_K, approximately
+  Real vR = -alpha_const*p_over_r/vK * (-3 + 4.5*SQR(z_over_H));
+  return vR;
+}
+
 /**
  * Given a set of spherical coordinates and a rotation angle `beta`,
  * return the background values of density and velocity at those coordinates.
@@ -959,7 +971,7 @@ void GetDenVelTilted(Real r, Real theta, Real phi, Real beta, Real &den,
   Real x, y, z;
   Real r_, theta_, phi_; // spherical coords of rotated position vector
   Real rad_, Phi_, z_; // cylindrical coords in rotated frame
-  Real vel;
+  Real vK, vR; // Keplerian and (cylindrical) radial velocity components
   Real vx, vy, vz;
 
   // calculate values at an angle beta "below" your position
@@ -970,14 +982,16 @@ void GetDenVelTilted(Real r, Real theta, Real phi, Real beta, Real &den,
   // second, compute steady-state den+vel in the rotated frame
   SphToCyl(r_, theta_, phi_, rad_, Phi_, z_);
   den = DenProfileCyl(rad_, Phi_, z_);
-  vel = VelProfileCyl(rad_, Phi_, z_);
+  vK = VelProfileCyl(rad_, Phi_, z_);
+  vR = VRProfileCyl(rad_, Phi_, z_);
   // assume R~r
   //den = DenProfileCyl(r_,phi_,z);
   //vel = VelProfileCyl(r_,phi_,z);
 
   // compute the velocity vector in rotated frame
-  vx = -vel * std::sin(phi_);
-  vy = vel * std::cos(phi_);
+  // (\vec{v} = vR*Rhat + vphi*phihat)
+  vx = vR*cos(phi_) - vK*sin(phi_);
+  vy = vR*sin(phi_) + vK*cos(phi_);
   vz = 0;
   // get velocity at (r,theta,phi) in the de-rotated frame
   RotateAroundY(vx, vy, vz, beta);
@@ -1015,18 +1029,6 @@ void GetZfromL(Real r, Real theta, Real phi, Real L[], Real &z_mp) {
   // z_mp = z;
 
   return;
-}
-
-//----------------------------------------------------------------------------------------
-//! computes radial velocity (v_r) for a 3D disk in steady-state, given the disk-frame
-// coordinates (rad, phi, z)
-
-Real VrProfileCyl(const Real rad, const Real phi, const Real z) {
-  Real p_over_r = PoverR(rad, phi, z);
-  Real vK = std::sqrt(gm0/rad);
-  Real z_over_H = z / std::sqrt(p_over_r) * (vK/rad); // H=cs/Omega_K, approximately
-  Real vr = -alpha_const*p_over_r/vK * (-3 + 4.5*SQR(z_over_H));  
-  return vr;
 }
 
 } // namespace for custom helper functions
@@ -1264,7 +1266,7 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 				// vel = VelProfileCyl(rad,phi,z);
 				if (pmb->porb->orbital_advection_defined)
 					vel -= vK(pmb->porb, pco->x1v(il-i), pco->x2v(j), pco->x3v(k));
-				prim(IM1,k,j,il-i) = VrProfileCyl(r_gh,phi,z_gh);
+				prim(IM1,k,j,il-i) = vr;
 				prim(IM2,k,j,il-i) = vtheta;
 				prim(IM3,k,j,il-i) = vphi;
 			} // end analytic BCs else block
@@ -1339,9 +1341,8 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
           if (pmb->porb->orbital_advection_defined)
             vel -= vK(pmb->porb, pco->x1v(iu+i), pco->x2v(j), pco->x3v(k));
 	  
-	  // v_r determined by steady-state accretion, not GetDenVelTilted
-          prim(IM1,k,j,iu+i) = VrProfileCyl(r_gh,phi,z_gh); // prim(IM1,k,j,iu) * std::pow(r_gh/r_ac,0.5); // v_r; assume R~r
-	  prim(IM2,k,j,iu+i) = vtheta; // 0.0; // v_theta
+          prim(IM1,k,j,iu+i) = vr;
+	      prim(IM2,k,j,iu+i) = vtheta; // 0.0; // v_theta
           prim(IM3,k,j,iu+i) = vphi; // VelProfileCyl(rad_gh,phi,z_gh); // v_phi
           if (NON_BAROTROPIC_EOS)
             prim(IEN,k,j,iu+i) = PoverR(rad, phi, z)*prim(IDN,k,j,iu+i);
