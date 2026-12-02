@@ -50,7 +50,7 @@ Real L_out_component(MeshBlock *pmb, int iout);
 namespace {
 void GetCylCoord(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k);
 Real DenProfileCyl(const Real rad, const Real phi, const Real z);
-Real gapProfile(const Real rad, const Real phi, const Real z); // density gap profile
+Real gapProfile(const Real rad, const Real phi); // density gap profile
 Real PoverR(const Real rad, const Real phi, const Real z);
 Real VelProfileCyl(const Real rad, const Real phi, const Real z);
 // custom helper function for the tilted disk
@@ -310,45 +310,35 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
       for (int i=is; i<=ie; ++i) {
         r = pcoord->x1v(i);
         
-	// flat version
-	//GetCylCoord(pcoord,rad,phi,z,i,j,k); // convert to cylindrical coordinates
-        //gap_R = gapProfile(rad,phi,z);
-	//den = DenProfileCyl(rad,phi,z) / gap_R; // apply gap profile
-        //vel = VelProfileCyl(rad,phi,z);
+        // flat version
+        //GetCylCoord(pcoord,rad,phi,z,i,j,k); // convert to cylindrical coordinates
+            //gap_R = gapProfile(rad,phi);
+        //den = DenProfileCyl(rad,phi,z) / gap_R; // apply gap profile
+            //vel = VelProfileCyl(rad,phi);
 
-	// W_in = 0;
-	// set tilt at this radius
-	if (run_jiaru_type)
-	    W_r = (W_out-W_in)/(r_out-r_in) * (r-r_in) + W_in; // linear W(r)
-	else
-	    W_r = W_out; // flat, inclined plate
-	// tilted version
-	if (std::cos(phi) > 0) { // x > 0
-	    // eg, midplane at theta=80 if W_r=10 deg
-	    // TODO: switch sign on W_r's once I change the direction of RotateAroundY
-              // to match Jiaru
-            gap_R = gapProfile(r,phi,r*cos(theta+W_r)); 
-	    // debugging vphi calculation for i=0
-	    vel = VelProfileCyl(r,phi,r*cos(theta+W_r));
-	} else {
-	    // eg, midplane at theta=100 if W_r=10
-	    gap_R = gapProfile(r,phi,r*cos(theta-W_r));
-	    // debugging
-	    vel = VelProfileCyl(r,phi,r*cos(theta-W_r));
-        }
-	// get background values of density and velocity
+        // W_in = 0;
+        // set tilt at this radius
+        if (run_jiaru_type)
+            W_r = (W_out-W_in)/(r_out-r_in) * (r-r_in) + W_in; // linear W(r)
+        else
+            W_r = W_out; // flat, inclined plate
+        
+        // get background values of density and velocity
         GetDenVelTilted(r, theta, phi, W_r, den, vr, vtheta, vphi);
-	
-	// apply gap profile
-	if (!run_jiaru_type) {
-	    // if not using Jiaru's gap, try initializing Sigma using 2D result
-	    gap_R = gap_from_Table(r);
-	}
-	if (use_gap)
-	    den /= gap_R; 
+        
+        // apply gap profile
+        gap_R = gapProfile(r,phi);
+        if (!run_jiaru_type) {
+            // if not using Jiaru's gap, try initializing Sigma using 2D result
+            gap_R = gap_from_Table(r);
+        }
+        if (use_gap)
+            den /= gap_R; 
 
-	if (porb->orbital_advection_defined)
-            vel -= vK(porb, r, theta, phi);
+        if (porb->orbital_advection_defined) {
+          vel = 0.;
+          vel -= vK(porb, r, theta, phi);
+        }
         phydro->u(IDN,k,j,i) = den;
         phydro->u(IM1,k,j,i) = den*vr; //0.0;
         if (std::strcmp(COORDINATE_SYSTEM, "cylindrical") == 0) {
@@ -356,7 +346,7 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
           phydro->u(IM3,k,j,i) = 0.0;
         } else if (std::strcmp(COORDINATE_SYSTEM, "spherical_polar") == 0) {
           phydro->u(IM2,k,j,i) = den*vtheta; // 0.0;
-	  phydro->u(IM3,k,j,i) = den*vphi; // den*vel;
+          phydro->u(IM3,k,j,i) = den*vphi; // den*vel;
         }
 
         if (NON_BAROTROPIC_EOS) {
@@ -365,9 +355,9 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
           phydro->u(IEN,k,j,i) += 0.5*(SQR(phydro->u(IM1,k,j,i))+SQR(phydro->u(IM2,k,j,i))
                                        + SQR(phydro->u(IM3,k,j,i)))/phydro->u(IDN,k,j,i);
         }
-      }
-    }
-  }
+      } // end i loop
+    } // end j loop
+  } // end k loop
 
   return;
 }
@@ -1054,8 +1044,8 @@ void GetCylCoord(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k)
 //----------------------------------------------------------------------------------------
 //! background state helpers: gap shape
 //
-Real gapProfile(const Real rad, const Real phi, const Real z) {
-    Real r_polar = rad; //  std::sqrt(rad*rad+z*z); 
+Real gapProfile(const Real rad, const Real phi) {
+    Real r_polar = rad;
     // Jiaru's gap profile
     Real gap_func = std::tanh((r_polar-r_gap_a)/del_a) - std::tanh((r_polar-r_gap_b)/del_b);
     return 1 + 0.5*(depth_gap - 1.0) * gap_func;
@@ -1195,7 +1185,10 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
             GetZfromL(r_gh, theta, phi, L_in, z_gh); 
             if (extrap_BCs) {
                 Real vr_, vtheta_, vphi_;
-                Real vx, vy, vz; // velocity Cartesian components in sim frame
+                Real vx, vy, vz; 
+                Real x,y,z,x_,y_,z_; // sim and disk frame Cart. coords.
+                Real r_, theta_, phi_; // angular coordinates in disk frame 
+
                 GetZfromL(r_ac, theta, phi, L_in, z_ac);
 
                 // get extrapolated values of velocity components
@@ -1203,30 +1196,22 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
                 vtheta = prim(IM2,k,j,il);
                 vphi = prim(IM3,k,j,il);
                 VelSphToCart(theta, phi, vr, vtheta, vphi, vx, vy, vz);
-                // rotate active velocity vector into midplane frame
+                // rotate active velocity vector into disk frame
                 RotateAroundY(vx, vy, vz, -W_in);
-                if (std::cos(phi) > 0) { // x > 0
-                    // eg, theta=70 deg rotated by -10 deg goes to theta=80 deg
-                    // TODO: switch sign on W_in's once I change the direction of RotateAroundY
-				    // to match Jiaru
-				    VelCartToSph(theta+W_in, phi, vx, vy, vz, vr_, vtheta_, vphi_);
-			    }
-				else { // x < 0
-					VelCartToSph(theta-W_in, phi, vx, vy, vz, vr_, vtheta_, vphi_);
-				} 
+                // get sph. coords. in disk frame
+                SphToCart(r_ac, theta, phi, x, y, z);
+                RotateAroundY(x, y, z, -W_in);
+                CartToSph(x, y, z, r_, theta_, phi_);
+                // calculate active velocity vector in sph. coords.
+                VelCartToSph(theta_, phi_, vx, vy, vz, vr_, vtheta_, vphi_);
+
 				// extrapolate ghost cell values in midplane frame
 				vr_ *= std::pow(r_gh/r_ac,-0.5);
 				vtheta_ *= std::pow(r_gh/r_ac,-0.5);
 				vphi_ *= std::pow(r_gh/r_ac,-0.5);
+
 				// rotate ghost velocity vector to sim frame
-				if (std::cos(phi) > 0) { // x > 0
-					// TODO: switch sign on W_in's once I change the direction of RotateAroundY
-					// to match Jiaru
-					VelSphToCart(theta+W_in, phi, vr_, vtheta_, vphi_, vx, vy, vz);
-				}
-				else { // x < 0
-					VelSphToCart(theta-W_in, phi, vr_, vtheta_, vphi_, vx, vy, vz);
-				}
+                VelSphToCart(theta_, phi_, vr_, vtheta_, vphi_, vx, vy, vz);
 				RotateAroundY(vx, vy, vz, W_in);
 				VelCartToSph(theta, phi, vx, vy, vz, vr_, vtheta_, vphi_);  
 	  		
