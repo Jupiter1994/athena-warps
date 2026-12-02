@@ -56,6 +56,7 @@ Real VelProfileCyl(const Real rad, const Real phi, const Real z);
 // custom helper function for the tilted disk
 void GetDenVelTilted(Real r, Real theta, Real phi, Real beta, Real &den,
                 Real &vr, Real &vtheta, Real &vphi);
+void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr);
 // custom helper functions used in, eg, Mesh::UserWorkInLoop
 void SphToCart(Real r, Real theta, Real phi, Real &x, Real &y, Real &z);
 void VelSphToCart(Real theta, Real phi, Real vr, Real vtheta, Real vphi,
@@ -949,7 +950,6 @@ Real VRProfileCyl(const Real rad, const Real phi, const Real z) {
 /**
  * Given a set of spherical coordinates and a rotation angle `beta`,
  * return the background values of density and velocity at those coordinates.
- * (Note: Does NOT include accretion. v_r is set to 0.)
  *
  * r,theta,phi: spherical coordinates
  * beta: rotation angle
@@ -992,6 +992,51 @@ void GetDenVelTilted(Real r, Real theta, Real phi, Real beta, Real &den,
   //printf("vel,vphi=%.2f, %.2f, \n", vel,vphi);
   //printf("vr,vtheta=%.2f, %.2f, \n", vr,vtheta);
   //printf("vx,vy=%.2f, %.2f, \n", vx,vy);
+
+  return;
+}
+
+/**
+ * Given a set of spherical coordinates and a rotation angle `beta`,
+ * return the m=0 (ie, accretion) component of v_r at those coordinates.
+ * (This function is used in the outer boundary condition, where it is 
+ * necessary to separate the m=0 and m=1 components of v_r).
+ *
+ * r,theta,phi: spherical coordinates
+ * beta: rotation angle
+ * vr: reference to the background vr you're setting
+ */
+void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr) {
+  Real x, y, z; // Cart. coords.
+  Real r_, theta_, phi_; // spherical coords of rotated position vector
+  Real rad_, Phi_, z_; // cylindrical coords in rotated frame
+  Real vK, vR; // Keplerian and (cylindrical) radial velocity components
+  Real vx, vy, vz;
+  Real vtheta, vphi; // placeholder variables
+
+  /* Calculate values in the disk frame. Since tilting (x_,y_,z_) by beta
+   gets you to (x,y,z), tilt by -beta to go from sim to disk frame 
+   quantities. */
+  // first, get spherical coordinates at that new position
+  SphToCart(r, theta, phi, x, y, z);
+  RotateAroundY(x, y, z, -beta);
+  CartToSph(x, y, z, r_, theta_, phi_);
+  // second, compute steady-state den+vel in the disk/rotated frame
+  SphToCyl(r_, theta_, phi_, rad_, Phi_, z_);
+  vK = VelProfileCyl(rad_, Phi_, z_);
+  vR = VRProfileCyl(rad_, Phi_, z_);
+  // assume R~r
+  //den = DenProfileCyl(r_,phi_,z);
+  //vel = VelProfileCyl(r_,phi_,z);
+
+  /* compute the velocity vector in rotated frame
+     (\vec{v} = vR*Rhat + vphi*phihat) */
+  vx = vR*cos(phi_) - vK*sin(phi_);
+  vy = vR*sin(phi_) + vK*cos(phi_);
+  vz = 0;
+  // get velocity at (r,theta,phi) in the sim/de-rotated frame
+  RotateAroundY(vx, vy, vz, beta);
+  VelCartToSph(theta, phi, vx, vy, vz, vr, vtheta, vphi);
 
   return;
 }
@@ -1278,7 +1323,8 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
   Real vr_, vtheta_, vphi_; // velocity spherical components in disk/midplane frame
   Real vx, vy, vz; // (Cartesian) ghost velocity
   Real vK_gh; // Keplerian velocity in ghost cell
-  Real z_over_H; // z/H (used if coord sys is spherical)
+  Real vr_ac0, vr_ac1; // m=0 and m=1 components of the active-cell v_r
+  Real vr_gh1; // m=1 component of the ghost-cell v_r
   Real tau; // local damping timescale for wave-killing
   OrbitalVelocityFunc &vK = pmb->porb->OrbitalVelocity;
   if (std::strcmp(COORDINATE_SYSTEM, "cylindrical") == 0) {
@@ -1312,23 +1358,30 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
       for (int j=jl; j<=ju; ++j) {
         theta = pco->x2v(j);
 	
-	// set ghost cell values
-	for (int i=1; i<=ngh; ++i) {
+        // set ghost cell values
+        for (int i=1; i<=ngh; ++i) {
           r_ac = pco->x1v(iu); 
           r_gh = pco->x1v(iu+i);
           GetZfromL(r_gh, theta, phi, L_out, z_gh);
-	  //rad_gh = std::sqrt(r_gh*r_gh - z_gh*z_gh);
+          //rad_gh = std::sqrt(r_gh*r_gh - z_gh*z_gh);
 
-	  /* get ghost zone density  */
+          /* get ghost zone density  */
+          // below, vr is only the m=0 component of vr_gh
           GetDenVelTilted(r_gh, theta, phi, W_out, den_gh, vr, vtheta, vphi);
-	  prim(IDN,k,j,iu+i) = den_gh; // DenProfileCyl(rad_gh,phi,z_gh); //  hold the outer rho fixed
-	  
+          prim(IDN,k,j,iu+i) = den_gh; // DenProfileCyl(rad_gh,phi,z_gh); //  hold the outer rho fixed
+	      prim(IM2,k,j,iu+i) = vtheta; // 0.0; // v_theta
+          prim(IM3,k,j,iu+i) = vphi; // VelProfileCyl(rad_gh,phi,z_gh); // v_phi
+
+          // get ghost zone vr
+          GetVr0Tilted(r_ac, theta, phi, W_out, vr_ac0);
+          vr_ac1 = prim(IM1,k,j,iu) - vr_ac0;
+          vr_gh1 = vr_ac1 * std::pow(r_gh/r_ac, -1);
+          // add m=0 and m=1 components of vr_gh
+          prim(IM1,k,j,iu+i) = vr + vr_gh1;
+          
           if (pmb->porb->orbital_advection_defined)
             vel -= vK(pmb->porb, pco->x1v(iu+i), pco->x2v(j), pco->x3v(k));
 	  
-          prim(IM1,k,j,iu+i) = vr;
-	      prim(IM2,k,j,iu+i) = vtheta; // 0.0; // v_theta
-          prim(IM3,k,j,iu+i) = vphi; // VelProfileCyl(rad_gh,phi,z_gh); // v_phi
           if (NON_BAROTROPIC_EOS)
             prim(IEN,k,j,iu+i) = PoverR(rad, phi, z)*prim(IDN,k,j,iu+i);
         } // end i loop
