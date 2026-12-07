@@ -4,12 +4,12 @@ reference =
 configure = --prob=disk_planet --coord=spherical_polar
 
 <job>
-problem_id  = /scratch/phn2956/disk-analyticBCs2g/disk      # problem ID: basename of output filenames
+problem_id  = /scratch/phn2956/disk-analyticBCs3k/disk      # problem ID: basename of output filenames
 
 <output1> 
 file_type   = hdf5      # default: vtk output
 variable    = prim      # prim or cons
-dt          = 31.4      # 31.4      # time increment between outputs
+dt          = 6.28      # 31.4      # time increment between outputs
 ghost_zones = 1        # default = 0/false (ie, don't include ghost zones) 
 
 <output2>
@@ -18,24 +18,24 @@ dt          = 3.14      # 3.14    # time increment between outputs
 
 <output3>
 file_type   = rst       # Restart data dump
-dt          = 1570 # 3140      # time increment between outputs
+dt          = 628 # 3140      # time increment between outputs
 
 <output4>
 file_type   = hdf5
 variable    = user_out_var  # (or ``uov''; user-defined output variables)
-dt          = 31.4
+dt          = 6.28
 ghost_zones = 0            # 1 == include ghost zones in output
 
 <time>
 cfl_number  = 0.3       # The Courant, Friedrichs, & Lewy (CFL) Number
 nlim        = -1        # cycle limit
-tlim        = 1570.  # 3140.      # time limit; 6280 in Jiaru's sim
+tlim        = 628.  # 3140.      # time limit; 6280 in Jiaru's sim
 integrator  = rk2 # vl2       # time integration algorithm
 xorder      = 2         # order of spatial reconstruction (2=PLM)
 ncycle_out  = 10000         # interval for stdout summary info
 
 <mesh> # (x1,x2,x3) = (R, theta, phi)
-nx1         = 40 # 256       # Number of zones in X1-direction
+nx1         = 20 # 256       # Number of zones in X1-direction
 x1min       = 0.5 # 0.3       # minimum value of X1
 x1max       = 1.0 # 3.68      # maximum value of X1
 ix1_bc      = user      # Inner-X1 boundary condition flag
@@ -46,8 +46,8 @@ ox1_bc      = user      # Outer-X1 boundary condition flag
 
 nx2         = 40 # 256        # Number of zones in X2-direction
 # theta half-width = 5c_s = 0.25; pi/2 = 1.5708; extend both limits by W_out
-x2min       = 1.3708 # 1.3308    # 1.3208    # minimum value of X2
-x2max       = 1.7708 # 1.8108    # 1.8208    # maximum value of X2
+x2min       = 1.4708 # 1.3308    # 1.3208    # minimum value of X2
+x2max       = 1.6708 # 1.8108    # 1.8208    # maximum value of X2
 ix2_bc      = reflecting      # Inner-X2 boundary condition flag
 ox2_bc      = reflecting      # Outer-X2 boundary condition flag
 
@@ -60,13 +60,13 @@ ox3_bc      = periodic       # Outer-X3 boundary condition flag
 # refinement  = None
 
 <meshblock>
-nx1        = 20 # 32        # Number of zones per MeshBlock in X1-direction
+nx1        = 10 # 32        # Number of zones per MeshBlock in X1-direction
 nx2        = 20 # 18 # 32        # Number of zones per MeshBlock in X2-direction
 nx3        = 20 # 20 # 20        # Number of zones per MeshBlock in X3-direction
 
 <hydro>
 gamma           = 1.66666667 # gamma = C_p/C_v
-iso_sound_speed = 0.05 # 0.02        # isothermal sound speed
+iso_sound_speed = 0.02 # 0.05        # isothermal sound speed
 dfloor          = 1.e-12        #  1.e-10
 pfloor          = 1.e-16        # 1.e-14       
 
@@ -88,7 +88,7 @@ xi_2        = 0.0
 
 ## Inner and outer disk inclinations
 fix_W_in = true
-W_in = 0.033 # only used if fix_W_in is true
+W_in = 0. # only used if fix_W_in is true
 W_out       = 0.033 # 0.1 # 0.033 # 0.04 # 0. # note: I rotate disk around the y-axis in +z direction
 
 ## Shakura-Sunyaev viscosity parameter
@@ -97,8 +97,8 @@ alpha_const = 0.1 # 0.01 # 0.019 # 0.2 # 0.05
 
 ## params for custom initial gap profile
 gap_file = "gap_Profile.dat"
-use_gap = false # true
-run_jiaru_type = false
+use_gap = false # (generally true if run_jiaru_type is true)
+run_jiaru_type = true
 
 ## turn on/off extrapolated BCs
 extrap_BCs = false # true
@@ -114,9 +114,9 @@ b = 0.03 # 0.05 # gravitational softening radius
 
 ## wave-killing zone parameters
 r_in = 0.5 # 0.3
-r_out = 3.0 # 3.68
-r_iwkz = 0. # 0.46
-r_owkz = 10. # 3.0
+r_out = 1.0 # 3.68
+#r_iwkz = 0. # 0.46
+#r_owkz = 10. # 3.0
 tau_coeff = 0.0333 # 1. # 0.2  # damping timescale tau = tau_coeff / Omega_K
 
 ## below params are for Jiaru's gap profile

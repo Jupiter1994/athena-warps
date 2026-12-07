@@ -57,7 +57,7 @@ Real VelProfileCyl(const Real rad, const Real phi, const Real z);
 void GetDenVelTilted(Real r, Real theta, Real phi, Real beta, Real &den,
                 Real &vr, Real &vtheta, Real &vphi);
 void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr);
-void GetVgh1OutTilted(Real rad_gh, Real rad_ac, Real z_ac, Real theta, Real phi,
+void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
     Real W_out, Real vr_ac, Real vtheta_ac, Real vphi_ac,
     Real &vr_gh1, Real &vtheta_gh1, Real &vphi_gh1);
 // custom helper functions used in, eg, Mesh::UserWorkInLoop
@@ -179,13 +179,11 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   q = pin->GetOrAddReal("problem","q",0.0);
   b = pin->GetReal("problem","b");
 
-  // Get parameters for wave-killing
-  // inner and outer disk radius
-  r_in = pin->GetReal("problem", "r_in");
-  r_out = pin->GetReal("problem", "r_out");
+  /* Get parameters for wave-killing */
   // interior boundaries of wave-killing zones
-  r_iwkz = pin->GetReal("problem", "r_iwkz");
-  r_owkz = pin->GetReal("problem", "r_owkz");
+  // (default is no wkzs)
+  r_iwkz = pin->GetOrAddReal("problem", "r_iwkz", 0.);
+  r_owkz = pin->GetOrAddReal("problem", "r_owkz", 10.);
   // coefficient on damping timescale
   tau_coeff = pin->GetReal("problem", "tau_coeff");
 
@@ -1046,49 +1044,41 @@ void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr) {
 
 /**
  * Calculate the m=1 spherical vel components in the outermost ghost cells.
- *
- * Note that rad_gh and rad_ac are measured in the disk frame.
- */
-void GetVgh1OutTilted(Real rad_gh, Real rad_ac, Real z_ac, Real theta, Real phi,
+*/ 
+void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
     Real W_out, Real vr_ac, Real vtheta_ac, Real vphi_ac,
     Real &vr_gh1, Real &vtheta_gh1, Real &vphi_gh1) { 
 
-    // active-cell v components in disk frame
-    Real vr_ac_d, vtheta_ac_d, vphi_ac_d; 
-    // m=0 and m=1 components of active-cell vr and vphi in the disk frame
-    Real vr_ac_d0, vr_ac_d1;
-    Real vphi_ac_d0, vphi_ac_d1; 
-    Real vr_gh_d1, vphi_gh_d1;
+    // active-cell rho and v in (non-warped) i=W_out equilibrium
+    Real den_eq, vr_eq, vth_eq, vph_eq; 
+    // v's deviations from equilibrium
+    Real dvr, dvtheta, dvphi;
     Real vx, vy, vz;
     Real x, y, z;
     Real r_, theta_, phi_;
+
+    // calculate v - v_0 in sim frame
+    GetDenVelTilted(r_ac, theta, phi, W_out, den_eq, vr_eq, vth_eq, vph_eq);
+    VelSphToCart(theta, phi, vr_ac - vr_eq, vtheta_ac - vth_eq, vphi_ac - vph_eq,
+               vx, vy, vz);
 
     /* Calculate values in the disk frame. Since tilting (x_,y_,z_) [disk frame]
      * by beta gets you to (x,y,z) [sim frame], tilt by -beta to go from sim to 
      * disk frame quantities. */
     // first, get spherical coordinates at that new position
-    Real r = std::sqrt(rad_ac*rad_ac + z_ac*z_ac);
-    SphToCart(r, theta, phi, x, y, z);
+    SphToCart(r_ac, theta, phi, x, y, z);
     RotateAroundY(x, y, z, -W_out);
     CartToSph(x, y, z, r_, theta_, phi_);
-    // calculate velocity components in the disk frame
-    VelSphToCart(theta, phi, vr_ac, vtheta_ac, vphi_ac,
-         vx, vy, vz);
+    // calculate velocity deviations in the disk frame
     RotateAroundY(vx, vy, vz, -W_out);
-    VelCartToSph(theta_, phi_, vx, vy, vz, vr_ac_d, vtheta_ac_d, vphi_ac_d);
-
-    /* m=0 velocity components in disk frame */
-    vr_ac_d0 = VRProfileCyl(rad_ac, phi, z_ac); 
-    vphi_ac_d0 = VelProfileCyl(rad_ac, phi, z_ac);
-    /* m=1 velocity components in the disk frame */
-    vr_ac_d1 = vr_ac_d - vr_ac_d0;
-    vphi_ac_d1 = vphi_ac_d - vphi_ac_d0; 
+    VelCartToSph(theta_, phi_, vx, vy, vz, dvr, dvtheta, dvphi);
 
     /* m=1 v_i components in the disk frame */
-    vr_gh_d1 = vr_ac_d1 * std::pow(rad_gh/rad_ac, -1);
-    vphi_gh_d1 = vphi_ac_d1 * std::pow(rad_gh/rad_ac, -0.5);
+    dvr *= std::pow(r_gh/r_ac, -1); 
+    dvtheta *= 0.; // std::pow(r_gh/r_ac, -1);  
+    dvphi *= std::pow(r_gh/r_ac, -1);
     /* Rotate to sim frame */
-    VelSphToCart(theta_, phi_, vr_gh_d1, 0., vphi_gh_d1, vx, vy, vz);
+    VelSphToCart(theta_, phi_, dvr, dvtheta, dvphi, vx, vy, vz);
     RotateAroundY(vx, vy, vz, W_out);
     VelCartToSph(theta, phi, vx, vy, vz, vr_gh1, vtheta_gh1, vphi_gh1);
 }
@@ -1424,24 +1414,34 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 
           r_ac = pco->x1v(iu); 
           r_gh = pco->x1v(iu+i);
-          GetZfromL(r_ac, theta, phi, L_out, z_ac);
-          GetZfromL(r_gh, theta, phi, L_out, z_gh);
-          rad_ac = std::sqrt(r_ac*r_ac - z_ac*z_ac);
-          rad_gh = std::sqrt(r_gh*r_gh - z_gh*z_gh);
 
           /* get ghost zone density  */
           // below, vr is only the m=0 component of vr_gh
           GetDenVelTilted(r_gh, theta, phi, W_out, den_gh, vr0, vtheta0, vphi0);
           prim(IDN,k,j,iu+i) = den_gh; // DenProfileCyl(rad_gh,phi,z_gh); //  hold the outer rho fixed
-	      
-          GetVgh1OutTilted(rad_gh, rad_ac, z_ac, theta, phi, W_out, 
+	     
+          /* Claude's suggestion
+          // keep the active cell's vertical structure: scale rho(r_ac, theta) by the
+          // analytic radial change, so rho*v_r is continuous row by row
+          Real den_eq_ac, vr_tmp, vth_tmp, vph_tmp;
+          GetDenVelTilted(r_ac, theta, phi, W_out, den_eq_ac, vr_tmp, vth_tmp, vph_tmp);
+          prim(IDN,k,j,iu+i) = std::max(prim(IDN,k,j,iu) * den_gh/den_eq_ac, dfloor);
+          */
+
+          GetVgh1OutTilted(r_gh, r_ac, theta, phi, W_out, 
                 vr_ac, vtheta_ac, vphi_ac,
                 vr_gh1, vtheta_gh1, vphi_gh1);
           
           prim(IM1,k,j,iu+i) = vr0 + vr_gh1;
           prim(IM2,k,j,iu+i) = vtheta0 + vtheta_gh1; // 0.0; // v_theta
           prim(IM3,k,j,iu+i) = vphi0 + vphi_gh1; // VelProfileCyl(rad_gh,phi,z_gh); // v_phi
+          
 
+          /* // simple extrapolation
+          prim(IM1,k,j,iu+i) = prim(IM1,k,j,iu) * std::pow(r_gh/r_ac, -1); 
+          prim(IM2,k,j,iu+i) = prim(IM2,k,j,iu) * std::pow(r_gh/r_ac, -1);  
+          prim(IM3,k,j,iu+i) = prim(IM3,k,j,iu) * std::pow(r_gh/r_ac, -1);
+          */
           /* 
            * // get ghost zone vr
           GetVr0Tilted(r_ac, theta, phi, W_out, vr_ac0);
