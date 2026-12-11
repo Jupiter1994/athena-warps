@@ -4,7 +4,7 @@ reference =
 configure = --prob=disk_planet --coord=spherical_polar
 
 <job>
-problem_id  = /scratch/phn2956/disk-planet10d/disk      # problem ID: basename of output filenames
+problem_id  = /scratch/phn2956/disk-planet10e/disk      # problem ID: basename of output filenames
 
 <output1> 
 file_type   = hdf5      # default: vtk output
@@ -99,6 +99,9 @@ alpha_const = 0.019 # 0.2 # 0.05
 ## params for custom initial gap profile
 gap_file = "gap_Profile.dat"
 use_gap = true
+
+## turn on/off extrapolated BCs
+extrap_BCs = false # true
 
 ## params for "basic" gap profile
 R_gap = 1.0 # center of gap
