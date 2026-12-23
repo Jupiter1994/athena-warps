@@ -4,7 +4,7 @@ reference =
 configure = --prob=disk_planet --coord=spherical_polar
 
 <job>
-problem_id  = /scratch/phn2956/disk-analyticBCs3k/disk      # problem ID: basename of output filenames
+problem_id  = /scratch/phn2956/disk-analyticBCs5/disk      # problem ID: basename of output filenames
 
 <output1> 
 file_type   = hdf5      # default: vtk output
@@ -24,7 +24,7 @@ dt          = 628 # 3140      # time increment between outputs
 file_type   = hdf5
 variable    = user_out_var  # (or ``uov''; user-defined output variables)
 dt          = 6.28
-ghost_zones = 0            # 1 == include ghost zones in output
+ghost_zones = 1            # 1 == include ghost zones in output
 
 <time>
 cfl_number  = 0.3       # The Courant, Friedrichs, & Lewy (CFL) Number

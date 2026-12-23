@@ -57,8 +57,8 @@ Real VelProfileCyl(const Real rad, const Real phi, const Real z);
 void GetDenVelTilted(Real r, Real theta, Real phi, Real beta, Real &den,
                 Real &vr, Real &vtheta, Real &vphi);
 void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr);
-void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
-    Real W_out, Real vr_ac, Real vtheta_ac, Real vphi_ac,
+void GetVgh1Tilted(Real r_gh, Real r_ac, Real theta, Real phi,
+    Real W, Real vr_ac, Real vtheta_ac, Real vphi_ac,
     Real &vr_gh1, Real &vtheta_gh1, Real &vphi_gh1);
 // custom helper functions used in, eg, Mesh::UserWorkInLoop
 void SphToCart(Real r, Real theta, Real phi, Real &x, Real &y, Real &z);
@@ -1043,13 +1043,14 @@ void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr) {
 }
 
 /**
- * Calculate the m=1 spherical vel components in the outermost ghost cells.
+ * Calculate the m=1 spherical vel components in the ghost cells.
+ * W is the tilt at the boundary (TODO: implement support for twist)
 */ 
-void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
-    Real W_out, Real vr_ac, Real vtheta_ac, Real vphi_ac,
+void GetVgh1Tilted(Real r_gh, Real r_ac, Real theta, Real phi,
+    Real W, Real vr_ac, Real vtheta_ac, Real vphi_ac,
     Real &vr_gh1, Real &vtheta_gh1, Real &vphi_gh1) { 
 
-    // active-cell rho and v in (non-warped) i=W_out equilibrium
+    // active-cell rho and v in i=W equilibrium
     Real den_eq, vr_eq, vth_eq, vph_eq; 
     // v's deviations from equilibrium
     Real dvr, dvtheta, dvphi;
@@ -1058,7 +1059,7 @@ void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
     Real r_, theta_, phi_;
 
     // calculate v - v_0 in sim frame
-    GetDenVelTilted(r_ac, theta, phi, W_out, den_eq, vr_eq, vth_eq, vph_eq);
+    GetDenVelTilted(r_ac, theta, phi, W, den_eq, vr_eq, vth_eq, vph_eq);
     VelSphToCart(theta, phi, vr_ac - vr_eq, vtheta_ac - vth_eq, vphi_ac - vph_eq,
                vx, vy, vz);
 
@@ -1067,10 +1068,10 @@ void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
      * disk frame quantities. */
     // first, get spherical coordinates at that new position
     SphToCart(r_ac, theta, phi, x, y, z);
-    RotateAroundY(x, y, z, -W_out);
+    RotateAroundY(x, y, z, -W);
     CartToSph(x, y, z, r_, theta_, phi_);
     // calculate velocity deviations in the disk frame
-    RotateAroundY(vx, vy, vz, -W_out);
+    RotateAroundY(vx, vy, vz, -W);
     VelCartToSph(theta_, phi_, vx, vy, vz, dvr, dvtheta, dvphi);
 
     /* m=1 v_i components in the disk frame */
@@ -1079,7 +1080,7 @@ void GetVgh1OutTilted(Real r_gh, Real r_ac, Real theta, Real phi,
     dvphi *= std::pow(r_gh/r_ac, -1);
     /* Rotate to sim frame */
     VelSphToCart(theta_, phi_, dvr, dvtheta, dvphi, vx, vy, vz);
-    RotateAroundY(vx, vy, vz, W_out);
+    RotateAroundY(vx, vy, vz, W);
     VelCartToSph(theta, phi, vx, vy, vz, vr_gh1, vtheta_gh1, vphi_gh1);
 }
 
@@ -1318,7 +1319,18 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 				prim(IM3,k,j,il-i) = vphi_;
 			} // end extrap_BCs if block
 			else { // analytic-based BCs	  
-				GetDenVelTilted(r_gh, theta, phi, W_in, den_gh, vr, vtheta, vphi);
+				Real vr_ac, vtheta_ac, vphi_ac;
+                // m=0 components of ghost-cell v
+                Real vr0, vtheta0, vphi0;
+                // m=1 components of ghost-cell v
+                Real vr_gh1, vtheta_gh1, vphi_gh1;
+                
+                vr_ac = prim(IM1,k,j,il);
+                vtheta_ac = prim(IM2,k,j,il);
+                vphi_ac = prim(IM3,k,j,il);
+               
+                // below, vi0 is only the m=0 component of vi_gh
+                GetDenVelTilted(r_gh, theta, phi, W_in, den_gh, vr0, vtheta0, vphi0);
                 // Use Sigma(r_ac) to set rho(r_gh) analytically; due to
                 // mass pile-up in the outer disk and other effects, the inner
                 // disk's rho profile will be scaled to a "rho0" that can differ
@@ -1338,10 +1350,16 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 				// vel = VelProfileCyl(rad,phi,z);
 				if (pmb->porb->orbital_advection_defined)
 					vel -= vK(pmb->porb, pco->x1v(il-i), pco->x2v(j), pco->x3v(k));
-				prim(IM1,k,j,il-i) = vr;
-				prim(IM2,k,j,il-i) = vtheta;
-				prim(IM3,k,j,il-i) = vphi;
-			} // end analytic BCs else block
+			
+                GetVgh1Tilted(r_gh, r_ac, theta, phi, W_in, 
+                    vr_ac, vtheta_ac, vphi_ac,
+                    vr_gh1, vtheta_gh1, vphi_gh1);
+                // G=constant inner BC 
+                prim(IM1,k,j,il-i) = vr0 + vr_gh1;
+                prim(IM2,k,j,il-i) = vtheta0 + vtheta_gh1; // 0.0; // v_theta
+                prim(IM3,k,j,il-i) = vphi0 + vphi_gh1;
+
+            } // end analytic BCs else block
         if (NON_BAROTROPIC_EOS)
 			prim(IEN,k,j,il-i) = PoverR(rad, phi, z)*prim(IDN,k,j,il-i);
         } // end i loop
@@ -1428,7 +1446,7 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
           prim(IDN,k,j,iu+i) = std::max(prim(IDN,k,j,iu) * den_gh/den_eq_ac, dfloor);
           */
 
-          GetVgh1OutTilted(r_gh, r_ac, theta, phi, W_out, 
+          GetVgh1Tilted(r_gh, r_ac, theta, phi, W_out, 
                 vr_ac, vtheta_ac, vphi_ac,
                 vr_gh1, vtheta_gh1, vphi_gh1);
           
