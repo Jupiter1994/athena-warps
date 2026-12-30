@@ -208,9 +208,9 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   fix_W_in = pin->GetOrAddBoolean("problem", "fix_W_in", false); 
   W_in = pin->GetOrAddReal("problem", "W_in", 0.0);
   W_out = pin->GetOrAddReal("problem", "W_out", 0.0);
-  L_in[0] = -std::sin(W_in);
+  L_in[0] = std::sin(W_in);
   L_in[2] = std::cos(W_in); 
-  L_out[0] = -std::sin(W_out);
+  L_out[0] = std::sin(W_out);
   L_out[2] = std::cos(W_out);
 
   gap_file  = pin->GetOrAddString("problem", "gap_profile_file", "gap_Profile.dat");
@@ -265,6 +265,15 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   // debugging output
   //EnrollUserHistoryOutput(3, Num_inner_cells, "Ncells_in");
   //EnrollUserHistoryOutput(4, get_M_in, "M_in");
+
+  // allow L_in and Sigma_in to be saved in the restart file
+  AllocateRealUserMeshDataField(2);
+  ruser_mesh_data[0].NewAthenaArray(1);
+  ruser_mesh_data[1].NewAthenaArray(3);
+  ruser_mesh_data[0](0) = 0.0;
+  ruser_mesh_data[1](0) = 0.0;
+  ruser_mesh_data[1](1) = 0.0;
+  ruser_mesh_data[1](2) = 1.0;
 
   return;
 }
@@ -573,6 +582,13 @@ void Mesh::UserWorkInLoop() {
       	 Sigmas_avg[idx] /= int_sintheta[idx];
       }
   }
+
+  // save Sigma_in, L_in to restart file
+  ruser_mesh_data[0](0) = Sigma_in;
+  for (int i = 0; i < 3; i++) {
+      ruser_mesh_data[1](i) = L_in[i];
+  }
+  return;
 
   // debugging
   //printf("global_N_phi = %.1e \n", global_N_phi);
@@ -936,14 +952,13 @@ void SphToCyl(Real r, Real theta, Real phi, Real &R, Real &Phi, Real &z) {
 
 /**
  * Rotate a Cartesian vector by the angle `beta` around the y-axis
- * (counterclockwise in the zx-plane) and by `gamma` around the z-axis
- * (counterclockwise in the xy-plane). This function uses the standard
- * 3D rotation matrices.
+ * (counterclockwise in the zx-plane) using the standard 3D rotation
+ * matrix. 
  *
  * x,y,z: references to the Cartesian coordinates you're changing
- * beta,gamma: tilt and twist angles
+ * beta: tilt angle
  */
-void RotateAroundYZ(Real &x, Real &y, Real &z, Real beta, Real gamma) {
+void RotateAroundY(Real &x, Real &y, Real &z, Real beta) {
 
   Real x_, y_, z_; // coords of rotated vector
 
@@ -953,6 +968,21 @@ void RotateAroundYZ(Real &x, Real &y, Real &z, Real beta, Real gamma) {
   z_ = -std::sin(beta)*x + std::cos(beta)*z;
 
   x = x_; y = y_; z = z_;
+
+  return;
+}
+
+/**
+ * Rotate a Cartesian vector by the angle `gamma` around the z-axis
+ * (counterclockwise in the xy-plane) using the standard 3D rotation
+ * matrix.
+ *
+ * x,y,z: references to the Cartesian coordinates you're changing
+ * gamma: twist angle
+ */
+void RotateAroundZ(Real &x, Real &y, Real &z, Real gamma) {
+
+  Real x_, y_, z_; // coords of rotated vector
 
   // apply rotation around z-axis
   x_ = std::cos(gamma)*x - std::sin(gamma)*y;
@@ -987,7 +1017,8 @@ void GetDenVelWarped(Real r, Real theta, Real phi, Real beta, Real gamma,
   // (eg, for x>0, go beta "above" and gamma clockwise)
   // first, get spherical coordinates at that new position
   SphToCart(r, theta, phi, x, y, z);
-  RotateAroundYZ(x, y, z, -beta, -gamma);
+  RotateAroundZ(x, y, z, -gamma);
+  RotateAroundY(x, y, z, -beta);
   CartToSph(x, y, z, r_, theta_, phi_);
   // second, compute steady-state den+vel in the rotated frame
   SphToCyl(r_, theta_, phi_, rad_, Phi_, z_);
@@ -997,12 +1028,13 @@ void GetDenVelWarped(Real r, Real theta, Real phi, Real beta, Real gamma,
   //den = DenProfileCyl(r_,phi_,z);
   //vel = VelProfileCyl(r_,phi_,z);
 
-  // compute the velocity vector in rotated frame
+  // compute the velocity vector in disk/rotated frame
   vx = -vel * std::sin(phi_);
   vy = vel * std::cos(phi_);
   vz = 0;
-  // get velocity at (r,theta,phi) in the de-rotated frame
-  RotateAroundYZ(vx, vy, vz, beta, gamma);
+  // get velocity at (r,theta,phi) in the sim/de-rotated frame
+  RotateAroundY(vx, vy, vz, beta);
+  RotateAroundZ(vx, vy, vz, gamma);
   VelCartToSph(theta, phi, vx, vy, vz, vr, vtheta, vphi);
 
   return;
@@ -1192,6 +1224,20 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
       }
     }
   } else if (std::strcmp(COORDINATE_SYSTEM, "spherical_polar") == 0) {
+    
+    // on the first call after a restart, pull Sigma_in and L_in back out of
+    // ruser_mesh_data.
+    static bool restored = false;
+    if (!restored) {
+        Mesh *pm = pmb->pmy_mesh;
+        // L_{in,x} = 0.0 iff this is a fresh start (ie not a restart)
+        if (pm->ruser_mesh_data[0](0) > 0.0) {
+            Sigma_in = pm->ruser_mesh_data[0](0);
+            for (int n=0; n<3; ++n) L_in[n] = pm->ruser_mesh_data[1](n);
+        }
+        restored = true;
+    }
+    
     for (int k=kl; k<=ku; ++k) {
       for (int j=jl; j<=ju; ++j) {
 	r_ac = pco->x1v(il);
@@ -1208,7 +1254,7 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
           //GetCylCoord(pco,rad,phi,z,il,j,k); 
 	  
   	  if (fix_W_in) {
-	  	L_in[0] = -std::sin(W_in);
+	  	L_in[0] = std::sin(W_in);
 		L_in[1] = 0.0;
 		L_in[2] = std::cos(W_in);
 	  }	  
@@ -1218,12 +1264,7 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 	  Lmag = std::sqrt(L_in[0]*L_in[0] + L_in[1]*L_in[1] + L_in[2]*L_in[2]);
 	  lx = L_in[0] / Lmag; ly = L_in[1] / Lmag; lz = L_in[2] / Lmag;
 	  beta_in = std::acos(lz);
-          if (ly >= 0) {
-            gamma_in = std::acos(lx / std::sin(beta_in)); // range: [0,pi]
-          } 
-	  else {
-            gamma_in = 2*M_PI - std::acos(lx / std::sin(beta_in)); // range: [pi, 2pi]
-	  }
+	  gamma_in = std::atan2(ly, lx);
 	  //GetDenVelTilted(r_gh, theta, phi, W_in, den_gh, vr, vtheta, vphi);
 	  // debugging: set inner den to constant value (v_i's will get overwitten) 
 	  //GetDenVelTilted(r_gh, theta, phi, W_out, den_gh, vr, vtheta, vphi);
@@ -1234,7 +1275,8 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 	  vphi = prim(IM3,k,j,il);
 	  VelSphToCart(theta, phi, vr, vtheta, vphi, vx, vy, vz);
 	  // rotate active velocity vector into midplane frame
-	  RotateAroundYZ(vx, vy, vz, -beta_in, -gamma_in);
+	  RotateAroundZ(vx, vy, vz, -gamma_in);
+      RotateAroundY(vx, vy, vz, -beta_in);
 	  if (std::cos(phi) > 0) { // x > 0
               // eg, theta=70 deg rotated by -10 deg goes to theta=60 deg
 	      VelCartToSph(theta-beta_in, phi-gamma_in, vx, vy, vz, vr_, vtheta_, vphi_);
@@ -1253,13 +1295,14 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
           else { // x < 0
               VelSphToCart(theta+beta_in, phi-gamma_in, vr_, vtheta_, vphi_, vx, vy, vz);
 	  }
-	  RotateAroundYZ(vx, vy, vz, beta_in, gamma_in);
+	  RotateAroundY(vx, vy, vz, beta_in);
+      RotateAroundZ(vx, vy, vz, gamma_in);
 	  VelCartToSph(theta, phi, vx, vy, vz, vr_, vtheta_, vphi_); 
 
 	  if (run_jiaru_type) {
   	  // hold density to a fixed value
 	  // (we can change the vr, vtheta, and vphi variables bc they aren't needed anymore) 	  
-	      GetDenVelWarped(r_gh, theta, phi, W_in, gamma_in, den_gh, vr, vtheta, vphi);
+	      GetDenVelWarped(r_gh, theta, phi, W_in, 0.0, den_gh, vr, vtheta, vphi);
               prim(IDN,k,j,il-i) = den_gh; 
 	  }
 	  else {
@@ -1354,7 +1397,7 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
 	  vphi = prim(IM3,k,j,iu);
 	  VelSphToCart(theta, phi, vr, vtheta, vphi, vx, vy, vz);
 	  // convert sim-frame active velocity to midplane-frame vel
-	  RotateAroundYZ(vx, vy, vz, -W_out, 0.0);
+	  RotateAroundY(vx, vy, vz, -W_out);
 	  if (std::cos(phi) > 0) { // x > 0
               // eg, theta=70 deg rotated by -10 deg goes to theta=60 deg
 	      VelCartToSph(theta-W_out, phi, vx, vy, vz, vr_, vtheta_, vphi_);
@@ -1373,7 +1416,7 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
           else { // x < 0
               VelSphToCart(theta+W_out, phi, vr_, vtheta_, vphi_, vx, vy, vz);
 	  }
-	  RotateAroundYZ(vx, vy, vz, W_out, 0.0);
+	  RotateAroundY(vx, vy, vz, W_out, 0.0);
 	  VelCartToSph(theta, phi, vx, vy, vz, vr_, vtheta_, vphi_); 
 
 	  prim(IM1,k,j,iu+i) = vr_;

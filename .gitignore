@@ -91,6 +91,8 @@ vis/
 # include custom problem generators
 !src/pgen/disk*.cpp
 
+.ipynb_checkpoints/
+
 # exclude debugging files
 *.err # slurm error files
-compilation-log.txt # dump for Athena compilation result
+*.txt
