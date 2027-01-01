@@ -52,12 +52,16 @@ Real L_out_component(MeshBlock *pmb, int iout);
 namespace {
 void GetCylCoord(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k);
 Real DenProfileCyl(const Real rad, const Real phi, const Real z);
-Real gapProfile(const Real rad, const Real phi, const Real z); // density gap profile
+Real gapProfile(const Real rad, const Real phi); // density gap profile
 Real PoverR(const Real rad, const Real phi, const Real z);
 Real VelProfileCyl(const Real rad, const Real phi, const Real z);
 // custom helper function for the tilted disk
 void GetDenVelWarped(Real r, Real theta, Real phi, Real beta, Real gamma, Real &den,
                 Real &vr, Real &vtheta, Real &vphi);
+// void GetVr0Tilted(Real r, Real theta, Real phi, Real beta, Real &vr);
+void GetVgh1Warped(Real r_gh, Real r_ac, Real theta, Real phi,
+    Real beta, Real gamma, Real vr_ac, Real vtheta_ac, Real vphi_ac,
+    Real &vr_gh1, Real &vtheta_gh1, Real &vphi_gh1);
 // custom helper functions used in, eg, Mesh::UserWorkInLoop
 void SphToCart(Real r, Real theta, Real phi, Real &x, Real &y, Real &z);
 void VelSphToCart(Real theta, Real phi, Real vr, Real vtheta, Real vphi,
@@ -84,7 +88,7 @@ Real q, b; // planet mass ratio and softening radius, respectively
 // arrays containing the (mass-weighted-average) v_r(r) and
 // Sigma(r); 1024 is an arbitrary size and should be > N_r
 Real vrs_avg[1024] = {}; // set all elements to 0
-Real Sigmas_avg[1024] = {}; // set all elements to 0
+Real rhos_avg[1024] = {}; // set all elements to 0
 // surface ``integral'' of sin(theta) (used in weighted average)
 Real int_sintheta[1024] = {};
 
@@ -100,8 +104,7 @@ Real W_in; // inner inclination
 Real W_out; // outer inclination of disk
 // variables used for calculating Lhat
 Real N_mbs; // (global) number of MeshBlocks in the sim
-//Real num_inner_cells; // counts the number of cells at r_in (used for debugging Lhat calculation)
-//Real M_in; // mass contained in shell at r_in
+Real Sigma_in; // surface density at r_in
 Real L_in[3] = {0.0, 0.0, 1.0}; // ang mom vector (Cartesian) at r_in
 Real L_out[3] = {0.0, 0.0, 1.0}; // ang mom vector (Cartesian) at r_out
 
@@ -112,7 +115,12 @@ std::string gap_file;
 bool use_gap;
 // parameters for Jiaru's gap profile
 Real r_gap_a, r_gap_b, del_a, del_b, depth_gap;
-bool run_jiaru_type; // replicate one of Jiaru's sims
+// bool run_jiaru_type; // replicate one of Jiaru's sims
+bool extrap_bcs; // toggle extrapolated inner BCs
+bool use_jiaru_gap; // toggle the gap profile used in the C03 sim
+/* toggle the initial beta profile: "flat-W" means W is constant with R,
+ * and "linear-W" means W increases linearly with R */
+std::string init_beta_profile; 
 } 
 
 // User-defined boundary conditions for disk simulations
@@ -176,13 +184,11 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   q = pin->GetOrAddReal("problem","q",0.0);
   b = pin->GetReal("problem","b");
 
-  // Get parameters for wave-killing
-  // inner and outer disk radius
-  r_in = pin->GetReal("problem", "r_in");
-  r_out = pin->GetReal("problem", "r_out");
+  /* Get parameters for wave-killing */
   // interior boundaries of wave-killing zones
-  r_iwkz = pin->GetReal("problem", "r_iwkz");
-  r_owkz = pin->GetReal("problem", "r_owkz");
+  // (default is no wkzs)
+  r_iwkz = pin->GetOrAddReal("problem", "r_iwkz", 0.);
+  r_owkz = pin->GetOrAddReal("problem", "r_owkz", 10.);
   // coefficient on damping timescale
   tau_coeff = pin->GetReal("problem", "tau_coeff");
 
@@ -215,7 +221,10 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
 
   gap_file  = pin->GetOrAddString("problem", "gap_profile_file", "gap_Profile.dat");
   use_gap = pin->GetOrAddBoolean("problem", "use_gap", false);
-  run_jiaru_type = pin->GetOrAddBoolean("problem", "run_jiaru_type", false);
+
+  extrap_bcs = pin->GetOrAddBoolean("problem", "extrap_bcs", false);
+  use_jiaru_gap = pin->GetOrAddBoolean("problem", "use_jiaru_gap", false);
+  init_beta_profile = pin->GetOrAddString("problem", "init_beta_profile", "flat-W");
 
   // parameters for Jiaru's gap profile
   r_gap_a   = pin->GetOrAddReal("problem","r_gap_a",1.0);
@@ -297,7 +306,7 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
   Real vr(0.0), vtheta(0.0), vphi(0.0); // v's spherical components
   Real r, theta, phi;
   Real gap_R; // density gap profile
-  Real W_r; // initial tilt at arbitrary radius r
+  Real beta_r; // the initial tilt at arbitrary radius r
   Real gamma(0.0); // set initial twist to 0 at all r
 
   Load_gap_Table(gap_file);
@@ -311,43 +320,34 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
       for (int i=is; i<=ie; ++i) {
         r = pcoord->x1v(i);
         
-	// flat version
-	//GetCylCoord(pcoord,rad,phi,z,i,j,k); // convert to cylindrical coordinates
-        //gap_R = gapProfile(rad,phi,z);
-	//den = DenProfileCyl(rad,phi,z) / gap_R; // apply gap profile
-        //vel = VelProfileCyl(rad,phi,z);
-
-	// W_in = 0;
-	// set tilt at this radius
-	if (run_jiaru_type)
-	    W_r = (W_out-W_in)/(r_out-r_in) * (r-r_in) + W_in; // linear W(r)
-	else
-	    W_r = W_out; // flat, inclined plate
-	// tilted version
-	if (std::cos(phi) > 0) { // x > 0
-	    // eg, midplane at theta=100 if W_r=10 deg
-            gap_R = gapProfile(r,phi,r*cos(theta-W_r)); 
-	    // debugging vphi calculation for i=0
-	    vel = VelProfileCyl(r,phi,r*cos(theta-W_r));
-	} else {
-	    // eg, midplane at theta=80 if W_r=10
-	    gap_R = gapProfile(r,phi,r*cos(theta+W_r));
-	    // debugging
-	    vel = VelProfileCyl(r,phi,r*cos(theta+W_r));
+        /* set tilt at this radius */
+        // flat plate with constant W(r)
+        if (init_beta_profile.compare("flat-W") == 0)
+            beta_r = W_out;
+        // linear W(r)
+        if (init_beta_profile.compare("linear-W") == 0)
+            beta_r = (W_out-W_in)/(r_out-r_in) * (r-r_in) + W_in;
+        else // default: flat W
+            beta_r = W_out; 
+        // get background values of density and velocity
+        GetDenVelWarped(r, theta, phi, beta_r, gamma, den, vr, vtheta, vphi);
+        
+        // apply gap profile
+        if (!use_jiaru_gap) {
+            // if not using Jiaru's gap, initialize Sigma using 2D result
+            // (note this will change depending on q,alpha,h,b)
+            gap_R = gap_from_Table(r);
         }
-	// get background values of density and velocity
-        GetDenVelWarped(r, theta, phi, W_r, gamma, den, vr, vtheta, vphi);
-	
-	// apply gap profile
-	if (!run_jiaru_type) {
-	    // if not using Jiaru's gap, try initializing Sigma using 2D result
-	    gap_R = gap_from_Table(r);
-	}
-	if (use_gap)
-	    den /= gap_R; 
+        else {
+            gap_R = gapProfile(r,phi);
+        }
+        if (use_gap)
+            den /= gap_R; 
 
-	if (porb->orbital_advection_defined)
+        if (porb->orbital_advection_defined) {
+            vel = 0.0;
             vel -= vK(porb, r, theta, phi);
+        }
         phydro->u(IDN,k,j,i) = den;
         phydro->u(IM1,k,j,i) = den*vr; //0.0;
         if (std::strcmp(COORDINATE_SYSTEM, "cylindrical") == 0) {
@@ -355,7 +355,7 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
           phydro->u(IM3,k,j,i) = 0.0;
         } else if (std::strcmp(COORDINATE_SYSTEM, "spherical_polar") == 0) {
           phydro->u(IM2,k,j,i) = den*vtheta; // 0.0;
-	  phydro->u(IM3,k,j,i) = den*vphi; // den*vel;
+          phydro->u(IM3,k,j,i) = den*vphi; // den*vel;
         }
 
         if (NON_BAROTROPIC_EOS) {
@@ -364,9 +364,9 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
           phydro->u(IEN,k,j,i) += 0.5*(SQR(phydro->u(IM1,k,j,i))+SQR(phydro->u(IM2,k,j,i))
                                        + SQR(phydro->u(IM3,k,j,i)))/phydro->u(IDN,k,j,i);
         }
-      }
-    }
-  }
+      } // end i loop
+    } // end j loop
+  } // end k loop
 
   return;
 }
@@ -382,22 +382,20 @@ void Mesh::UserWorkInLoop() {
   // process, NOT the whole sim domain)
   // WARNING: L is in Cartesian coordinates.
   Real mesh_L_in[3] = {0.0, 0.0, 0.0};
-  
+  // this mesh's contribution to Sigma_in
+  Real mesh_Sigma_in = 0.0;
+
   /* variables used for calculating vrs_avg */
   // this mesh's contribution to the global vrs_avg array
   constexpr int vrs_avg_size = sizeof(vrs_avg) / sizeof(vrs_avg[0]);
   Real mesh_vrs_avg[vrs_avg_size] = {}; // set all elements to 0
-  Real mesh_Sigmas_avg[vrs_avg_size] = {};
+  Real mesh_rhos_avg[vrs_avg_size] = {};
   Real mesh_int_sintheta[vrs_avg_size] = {};
   int global_i; // global radial index
   // global number of theta and phi cells
   int global_N_theta = mesh_size.nx2;
   int global_N_phi = mesh_size.nx3;
 
-  // debugging
-  //printf("global_N_phi = %.1e \n", global_N_phi);
-  //printf("global_N_theta = %.1e \n", global_N_theta);
-  
   // variables that are updated for every MeshBlock (mb) 
   Real den;
   Real r, theta, phi, vr, vtheta, vphi;
@@ -406,8 +404,6 @@ void Mesh::UserWorkInLoop() {
   Real x, y, z, vx, vy, vz;
 
   // debugging variables
-  //Real mesh_Ncells_in = 0; // number of cells at r_in (this mesh)
-  //Real mesh_M_in = 0; // mass at r_in (this mesh)
   Real mesh_N_mbs = nblocal; // number of MeshBlocks (this mesh)
  
   // this loop calculates this mesh's contribution to vrs_avg
@@ -422,8 +418,6 @@ void Mesh::UserWorkInLoop() {
     int jl = pmb->js, ju = pmb->je;
     int kl = pmb->ks, ku = pmb->ke;
 
-    //global_N_phi = pmb->pmy_mesh->mesh_size.nx3;
-
     // calculate contributions to vrs_avg in inner wave-killing zone
     for (int i=pmb->is; i<=pmb->ie; i++) {
     	r = pmb->pcoord->x1v(i);
@@ -431,17 +425,15 @@ void Mesh::UserWorkInLoop() {
             break;
     	global_i = (pmb->loc.lx1 * pmb->block_size.nx1) + (i - pmb->is);
     	for (int j=jl; j<=ju; j++) {
-	    theta = pmb->pcoord->x2v(j);
-            for (int k=kl; k<=ku; k++) {
-		// phydro->u are the conserved variables
-		// (sin(theta) factor comes from dOmega) 
-		mesh_Sigmas_avg[global_i] += u(IDN,k,j,i)*sin(theta);
-	    	mesh_vrs_avg[global_i] += u(IM1,k,j,i)*sin(theta);
-    	        mesh_int_sintheta[global_i] += sin(theta);
+	        theta = pmb->pcoord->x2v(j);
+                for (int k=kl; k<=ku; k++) {
+                    // phydro->u are the conserved variables
+                    // (sin(theta) factor comes from dOmega) 
+                    mesh_rhos_avg[global_i] += u(IDN,k,j,i)*sin(theta);
+                    mesh_vrs_avg[global_i] += u(IM1,k,j,i)*sin(theta);
+                    mesh_int_sintheta[global_i] += sin(theta);
+	        }
 	    }
-	}
-    //printf("ju-th IM1 (inner wkz) = %.1e \n", w(IM1,k,ju,i));
-    //printf("mesh_vrs_avg[i] (inner wkz) = %.1e \n", mesh_vrs_avg[i]);
     } // end i loop (inner wkz)
 
     // calculate contributions to vrs_avg in outer wave-killing zone
@@ -453,7 +445,7 @@ void Mesh::UserWorkInLoop() {
         for (int j=jl; j<=ju; j++) {
 	    theta = pmb->pcoord->x2v(j);
             for (int k=kl; k<=ku; k++) {
-		mesh_Sigmas_avg[global_i] += u(IDN,k,j,i)*sin(theta);
+		        mesh_rhos_avg[global_i] += u(IDN,k,j,i)*sin(theta);
                 mesh_vrs_avg[global_i] += u(IM1,k,j,i)*sin(theta);
                 mesh_int_sintheta[global_i] += sin(theta);
             }
@@ -462,14 +454,11 @@ void Mesh::UserWorkInLoop() {
   } // end b loop (vrs_avg) 
 
   // this loop calculates this mesh's contribution to L(r_in)
+  // and Sigma_in
   for (int b=0; b<nblocal; ++b) {
     MeshBlock *pmb = my_blocks(b);
     // conserved variables
     AthenaArray<Real> &u = pmb->phydro->u;
-
-    // debugging
-    // printf("b= %d \n", b);
-    //printf("mb_in= %.2f \n", pmb->pcoord->x1f(i));
 
     // ignore MeshBlocks (mbs) that don't include r_in
     if (pmb->loc.lx1 != 0) {
@@ -488,98 +477,62 @@ void Mesh::UserWorkInLoop() {
     dtheta = pmb->pcoord->x2v(jl+1) - pmb->pcoord->x2v(jl); 
     dphi = pmb->pcoord->x3v(kl+1) - pmb->pcoord->x3v(kl);  
 
-    // debugging
-    //printf("i= %d \n", i);
-    //printf("r=%.2f \n", r);
-
-    // adds this mb's L_in to the mesh's L_in
+    // adds this mb's L_in to the mesh's L_in,
+    // and similarly for Sigma_in
     for (int j=jl; j<=ju; j++) {
+      theta = pmb->pcoord->x2v(j);
       for (int k=kl; k<=ku; k++) {
-        // debugging
-        //mesh_Ncells_in += 1;
-	  
-	theta = pmb->pcoord->x2v(j);
-	phi = pmb->pcoord->x3v(k);
+	    phi = pmb->pcoord->x3v(k);
 
         den = u(IDN,k,j,i);
-	vr = u(IM1,k,j,i) / den;
-	vtheta = u(IM2,k,j,i) / den;
-	vphi = u(IM3,k,j,i) / den;
+        vr = u(IM1,k,j,i) / den;
+        vtheta = u(IM2,k,j,i) / den;
+        vphi = u(IM3,k,j,i) / den;
 
         SphToCart(r, theta, phi, x, y, z);
         VelSphToCart(theta, phi, vr, vtheta, vphi,
 	     vx, vy, vz);
 
-	// debugging
-	//printf("x,y,z=%.2f, %.2f, %.2f, \n", x,y,z);
-        //printf("vx,vy,vz=%.2f, %.2f, %.2f, \n", vx,vy,vz);
-
-	// dL = dm(r x v)
-	dV = r*r * std::sin(theta) * dr * dtheta * dphi;
-	mesh_L_in[0] += den*dV * (y*vz - z*vy);
-	mesh_L_in[1] += den*dV * (z*vx - x*vz);
-	mesh_L_in[2] += den*dV * (x*vy - y*vx);
-
-	// debugging
-	//mesh_M_in += den*dV; // den*dV;
-	//printf("j=%d \n", j);
-	//printf("theta=%.2f \n", theta);
-	//printf("k=%.d \n", k);
-	//printf("phi=%.2f \n", phi);
-	//printf("dV=%.8f \n", dV);
-	//printf("den=%.3f \n", den);
+        // dL = dm(r x v)
+        dV = r*r * std::sin(theta) * dr * dtheta * dphi;
+        mesh_L_in[0] += den*dV * (y*vz - z*vy);
+        mesh_L_in[1] += den*dV * (z*vx - x*vz);
+        mesh_L_in[2] += den*dV * (x*vy - y*vx);
+        
+        mesh_Sigma_in += (r / (2.*M_PI)) * \
+			den*std::sin(theta)*dtheta*dphi;
       }
     } // end of j,k loop within this mb
 
-    // debugging
-    // printf("mesh_Ncells_in= %.1f \n", mesh_Ncells_in);
-
-  } // end b loop (L_in)
+  } // end b loop (L_in, Sigma_in)
 
   #ifdef MPI_PARALLEL
       // send avg arrays to all cores/processes
-      MPI_Allreduce(&mesh_Sigmas_avg, &Sigmas_avg, vrs_avg_size, \
+      MPI_Allreduce(&mesh_rhos_avg, &rhos_avg, vrs_avg_size, \
                       MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
       MPI_Allreduce(&mesh_vrs_avg, &vrs_avg, vrs_avg_size, \
 		      MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
       MPI_Allreduce(&mesh_int_sintheta, &int_sintheta, vrs_avg_size, \
                       MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
-      // send L_in to all cores/processes
+      // send L_in and Sigma_in to all cores/processes
       MPI_Allreduce(&mesh_L_in, &L_in, 3, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
-      //MPI_Allreduce(&mesh_Ncells_in, &num_inner_cells, 1, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
-      //MPI_Allreduce(&mesh_M_in, &M_in, 1, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
+      MPI_Allreduce(&mesh_Sigma_in, &Sigma_in, 1, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
       // N_mbs is used in the history output functions
       MPI_Allreduce(&mesh_N_mbs, &N_mbs, 1, MPI_ATHENA_REAL, MPI_SUM, MPI_COMM_WORLD);
-      //std::copy(mesh_L_in, mesh_L_in+3, L_in);
-      //num_inner_cells = mesh_Ncells_in;
-      //M_in = mesh_M_in;
-      
-      // debugging
-      //printf("L_x= %.4f \n", L_in[0]);
-      //printf("L_y= %.4f \n", L_in[1]);
-      //printf("L_z= %.4f \n", L_in[2]);
-      //printf("M_in= %.3f \n", M_in);
-      //printf("N_mbs=%d \n", N_mbs);
-      //printf("parallelized, mesh_Ncells_in= %.1f \n", mesh_Ncells_in);
-      //printf("num_inner_cells= %.1f \n", num_inner_cells);
   #else // if only using one core
-      std::copy(mesh_Sigmas_avg, mesh_Sigmas_avg+vrs_avg_size, Sigmas_avg);
+      std::copy(mesh_rhos_avg, mesh_rhos_avg+vrs_avg_size, rhos_avg);
       std::copy(mesh_vrs_avg, mesh_vrs_avg+vrs_avg_size, vrs_avg);
       std::copy(mesh_int_sintheta, mesh_int_sintheta+vrs_avg_size, int_sintheta);
       std::copy(mesh_L_in, mesh_L_in+3, L_in);
-      // L_in = mesh_L_in; // sloppy imo
-      //num_inner_cells = mesh_Ncells_in;
-      // printf("1 core, num_inner_cells= %.1f \n", mesh_Ncells_in);
+      Sigma_in = mesh_Sigma_in;
   #endif
-
-  // debugging
-  // printf("vrs_avg[1] = %.1e \n", vrs_avg[1]);
 
   for (int idx = 0; idx < vrs_avg_size; idx++) {
       // take weighted average of vr, Sigma over (theta, phi)
-      if (Sigmas_avg[idx] > 0) {
-	 vrs_avg[idx] /= Sigmas_avg[idx];
-      	 Sigmas_avg[idx] /= int_sintheta[idx];
+      if (rhos_avg[idx] > 0) {
+	    // at this point, rhos_avg contains \sum(rho*sintheta)
+	    vrs_avg[idx] /= rhos_avg[idx];
+      	rhos_avg[idx] /= int_sintheta[idx];
       }
   }
 
@@ -588,13 +541,6 @@ void Mesh::UserWorkInLoop() {
   for (int i = 0; i < 3; i++) {
       ruser_mesh_data[1](i) = L_in[i];
   }
-  return;
-
-  // debugging
-  //printf("global_N_phi = %.1e \n", global_N_phi);
-  //printf("global_N_theta = %.1e \n", global_N_theta);
-  //printf("mesh_vrs_avg[1] = %.1e \n", mesh_vrs_avg[1]);
-  //printf("vrs_avg[1] = %.1e \n", vrs_avg[1]);
   return;
 }
 
@@ -994,6 +940,18 @@ void RotateAroundZ(Real &x, Real &y, Real &z, Real gamma) {
   return;
 }
 
+//----------------------------------------------------------------------------------------
+//! computes radial velocity (v_R) for a 3D disk in steady-state, given the disk-frame
+// coordinates (rad, phi, z)
+
+Real VRProfileCyl(const Real rad, const Real phi, const Real z) {
+  Real p_over_r = PoverR(rad, phi, z);
+  Real vK = std::sqrt(gm0/rad);
+  Real z_over_H = z / std::sqrt(p_over_r) * (vK/rad); // H=cs/Omega_K, approximately
+  Real vR = -alpha_const*p_over_r/vK * (-3 + 4.5*SQR(z_over_H));
+  return vR;
+}
+
 /**
  * Given a set of spherical coordinates, the tilt angle (beta), and twist
  * angle (gamma), return the background values of density and velocity at 
@@ -1010,11 +968,10 @@ void GetDenVelWarped(Real r, Real theta, Real phi, Real beta, Real gamma,
   Real x, y, z;
   Real r_, theta_, phi_; // spherical coords of rotated position vector
   Real rad_, Phi_, z_; // cylindrical coords in rotated frame
-  Real vel;
+  Real vK, vR; // Keplerian and (cylindrical) radial velocity components
   Real vx, vy, vz;
 
   // calculate values at the position that's (-beta, -gamma) away from you
-  // (eg, for x>0, go beta "above" and gamma clockwise)
   // first, get spherical coordinates at that new position
   SphToCart(r, theta, phi, x, y, z);
   RotateAroundZ(x, y, z, -gamma);
@@ -1023,14 +980,16 @@ void GetDenVelWarped(Real r, Real theta, Real phi, Real beta, Real gamma,
   // second, compute steady-state den+vel in the rotated frame
   SphToCyl(r_, theta_, phi_, rad_, Phi_, z_);
   den = DenProfileCyl(rad_, Phi_, z_);
-  vel = VelProfileCyl(rad_, Phi_, z_);
+  vK = VelProfileCyl(rad_, Phi_, z_);
+  vR = VRProfileCyl(rad_, Phi_, z_);
   // assume R~r
   //den = DenProfileCyl(r_,phi_,z);
   //vel = VelProfileCyl(r_,phi_,z);
 
   // compute the velocity vector in disk/rotated frame
-  vx = -vel * std::sin(phi_);
-  vy = vel * std::cos(phi_);
+  // (\vec{v} = vR*Rhat + vphi*phihat)
+  vx = vR*cos(phi_) - vK*sin(phi_);
+  vy = vR*sin(phi_) + vK*cos(phi_);
   vz = 0;
   // get velocity at (r,theta,phi) in the sim/de-rotated frame
   RotateAroundY(vx, vy, vz, beta);
@@ -1038,6 +997,51 @@ void GetDenVelWarped(Real r, Real theta, Real phi, Real beta, Real gamma,
   VelCartToSph(theta, phi, vx, vy, vz, vr, vtheta, vphi);
 
   return;
+}
+
+/**
+ * Calculate the m=1 spherical vel components in the ghost cells.
+ * W is the tilt at the boundary (TODO: implement support for twist)
+*/
+void GetVgh1Warped(Real r_gh, Real r_ac, Real theta, Real phi,
+    Real beta, Real gamma, Real vr_ac, Real vtheta_ac, Real vphi_ac,
+    Real &vr_gh1, Real &vtheta_gh1, Real &vphi_gh1) {
+
+    // active-cell rho and v in i=W equilibrium
+    Real den_eq, vr_eq, vth_eq, vph_eq;
+    // v's deviations from equilibrium
+    Real dvr, dvtheta, dvphi;
+    Real vx, vy, vz;
+    Real x, y, z;
+    Real r_, theta_, phi_;
+
+    // calculate v - v_0 in sim frame
+    GetDenVelWarped(r_ac, theta, phi, beta, gamma, den_eq, vr_eq, vth_eq, vph_eq);
+    VelSphToCart(theta, phi, vr_ac - vr_eq, vtheta_ac - vth_eq, vphi_ac - vph_eq,
+               vx, vy, vz);
+
+    /* Calculate values in the disk frame. Since tilting (x_,y_,z_) [disk frame]
+     * by beta gets you to (x,y,z) [sim frame], tilt by -beta to go from sim to
+     * disk frame quantities. */
+    // first, get spherical coordinates at that new position
+    SphToCart(r_ac, theta, phi, x, y, z);
+    RotateAroundZ(x, y, z, -gamma);
+    RotateAroundY(x, y, z, -beta);
+    CartToSph(x, y, z, r_, theta_, phi_);
+    // calculate velocity deviations in the disk frame
+    RotateAroundZ(vx, vy, vz, -gamma);
+    RotateAroundY(vx, vy, vz, -beta);
+    VelCartToSph(theta_, phi_, vx, vy, vz, dvr, dvtheta, dvphi);
+
+    /* m=1 v_i components in the disk frame */
+    dvr *= std::pow(r_gh/r_ac, -1);
+    dvtheta *= 0.; // std::pow(r_gh/r_ac, -1);
+    dvphi *= std::pow(r_gh/r_ac, -1);
+    /* Rotate to sim frame */
+    VelSphToCart(theta_, phi_, dvr, dvtheta, dvphi, vx, vy, vz);
+    RotateAroundY(vx, vy, vz, beta);
+    RotateAroundZ(vx, vy, vz, gamma);
+    VelCartToSph(theta, phi, vx, vy, vz, vr_gh1, vtheta_gh1, vphi_gh1);
 }
 
 /** 
@@ -1065,18 +1069,6 @@ void GetZfromL(Real r, Real theta, Real phi, Real L[], Real &z_mp) {
   return;
 }
 
-//----------------------------------------------------------------------------------------
-//! computes radial velocity (v_r) for a 3D disk in steady-state, given the disk-frame
-// coordinates (rad, phi, z)
-
-Real VrProfileCyl(const Real rad, const Real phi, const Real z) {
-  Real p_over_r = PoverR(rad, phi, z);
-  Real vK = std::sqrt(gm0/rad);
-  Real z_over_H = z / std::sqrt(p_over_r) * (vK/rad); // H=cs/Omega_K, approximately
-  Real vr = -alpha_const*p_over_r/vK * (-3 + 4.5*SQR(z_over_H));  
-  return vr;
-}
-
 } // namespace for custom helper functions
 
 
@@ -1100,7 +1092,7 @@ void GetCylCoord(Coordinates *pco,Real &rad,Real &phi,Real &z,int i,int j,int k)
 //----------------------------------------------------------------------------------------
 //! background state helpers: gap shape
 //
-Real gapProfile(const Real rad, const Real phi, const Real z) {
+Real gapProfile(const Real rad, const Real phi) {
     Real r_polar = rad; //  std::sqrt(rad*rad+z*z); 
     // Jiaru's gap profile
     Real gap_func = std::tanh((r_polar-r_gap_a)/del_a) - std::tanh((r_polar-r_gap_b)/del_b);
@@ -1189,14 +1181,13 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
                  Real time, Real dt,
                  int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
   Real rad(0.0), phi(0.0), z(0.0); // cylindrical coordinates at active cell (in disk's frame)
-  Real vel;
+  Real vel(0.0);
   Real rad_gh, z_gh; // cylindrical radius and height at ghost cell
   Real r_ac, r_gh; // radial coords of active and ghost cells
   Real z_ac; // cylindrical height at active cell
   Real r, theta; // polar coordinates
   Real den_gh, vr, vtheta, vphi; // background den, vel at ghost cell (spherical case)
-  Real vx, vy, vz; // velocity Cartesian components in sim frame
-  Real vr_, vtheta_, vphi_; // velocity spherical components in disk/midplane frame
+  Real Sig0_scaled, rho0_scaled; // used to calcluate rho
   Real tau; // local damping timescale for wave-killing
   Real beta_in, gamma_in; // tilt and twist angles at R_in 
   Real lx, ly, lz, Lmag; // \hat{\ell} components and L's magnitude
@@ -1237,92 +1228,124 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
         }
         restored = true;
     }
+   
+    r_ac = pco->x1v(il);
+    
+    // get beta_in and gamma_in
+    if (fix_W_in) {
+      L_in[0] = std::sin(W_in);
+      L_in[1] = 0.0;
+      L_in[2] = std::cos(W_in);
+    }
+    Lmag = std::sqrt(L_in[0]*L_in[0] + L_in[1]*L_in[1] + L_in[2]*L_in[2]);
+    lx = L_in[0] / Lmag; ly = L_in[1] / Lmag; lz = L_in[2] / Lmag;
+    beta_in = std::acos(lz);
+    gamma_in = std::atan2(ly, lx);
     
     for (int k=kl; k<=ku; ++k) {
+      phi = pco->x3v(k);
       for (int j=jl; j<=ju; ++j) {
-	r_ac = pco->x1v(il);
-	theta = pco->x2v(j);
-	phi = pco->x3v(k);
-	GetZfromL(r_ac, theta, phi, L_in, z_ac);
-	//rad = std::sqrt(r*r - z*z); 
-	
-	// set ghost cell values
-	for (int i=1; i<=ngh; ++i) {
-	  r_gh = pco->x1v(il-i);
+	    theta = pco->x2v(j);
+	    GetZfromL(r_ac, theta, phi, L_in, z_ac);
+    	// set ghost cell values
+	    for (int i=1; i<=ngh; ++i) {
+	        r_gh = pco->x1v(il-i);
+	        GetZfromL(r_gh, theta, phi, L_in, z_gh);
+	        if (extrap_bcs) {
+                Real vr_, vtheta_, vphi_;
+                Real vx, vy, vz; 
+                Real x,y,z,x_,y_,z_; // sim and disk frame Cart. coords.
+                Real r_, theta_, phi_; // angular coordinates in disk frame 
 
-          //GetCylCoord(pco,rad_gh,phi,z_gh,il-i,j,k);
-          //GetCylCoord(pco,rad,phi,z,il,j,k); 
-	  
-  	  if (fix_W_in) {
-	  	L_in[0] = std::sin(W_in);
-		L_in[1] = 0.0;
-		L_in[2] = std::cos(W_in);
-	  }	  
-	  GetZfromL(r_gh, theta, phi, L_in, z_gh);
-          //rad_gh = std::sqrt(r_gh*r_gh - z_gh*z_gh);
-	  // W_in = std::atan2(-L_in[0], L_in[2]); // arctan(-L_x/L_z)
-	  Lmag = std::sqrt(L_in[0]*L_in[0] + L_in[1]*L_in[1] + L_in[2]*L_in[2]);
-	  lx = L_in[0] / Lmag; ly = L_in[1] / Lmag; lz = L_in[2] / Lmag;
-	  beta_in = std::acos(lz);
-	  gamma_in = std::atan2(ly, lx);
-	  //GetDenVelTilted(r_gh, theta, phi, W_in, den_gh, vr, vtheta, vphi);
-	  // debugging: set inner den to constant value (v_i's will get overwitten) 
-	  //GetDenVelTilted(r_gh, theta, phi, W_out, den_gh, vr, vtheta, vphi);
+                // get extrapolated values of velocity components
+                vr = prim(IM1,k,j,il);
+                vtheta = prim(IM2,k,j,il);
+                vphi = prim(IM3,k,j,il);
+                VelSphToCart(theta, phi, vr, vtheta, vphi, vx, vy, vz);
+                // rotate active velocity vector into disk frame
+                RotateAroundY(vx, vy, vz, -beta_in);
+                // get sph. coords. in disk frame
+                SphToCart(r_ac, theta, phi, x, y, z);
+                RotateAroundY(x, y, z, -beta_in);
+                CartToSph(x, y, z, r_, theta_, phi_);
+                // calculate active velocity vector in sph. coords.
+                VelCartToSph(theta_, phi_, vx, vy, vz, vr_, vtheta_, vphi_);
 
-	  // get extrapolated values of velocity components
-	  vr = prim(IM1,k,j,il);
-	  vtheta = prim(IM2,k,j,il);
-	  vphi = prim(IM3,k,j,il);
-	  VelSphToCart(theta, phi, vr, vtheta, vphi, vx, vy, vz);
-	  // rotate active velocity vector into midplane frame
-	  RotateAroundZ(vx, vy, vz, -gamma_in);
-      RotateAroundY(vx, vy, vz, -beta_in);
-	  if (std::cos(phi) > 0) { // x > 0
-              // eg, theta=70 deg rotated by -10 deg goes to theta=60 deg
-	      VelCartToSph(theta-beta_in, phi-gamma_in, vx, vy, vz, vr_, vtheta_, vphi_);
-	  }
-	  else { // x < 0
-	      VelCartToSph(theta+beta_in, phi-gamma_in, vx, vy, vz, vr_, vtheta_, vphi_);
-          } 
-	  // extrapolate ghost cell values in midplane frame
-	  vr_ *= std::pow(r_gh/r_ac,-0.5);
-          vtheta_ *= std::pow(r_gh/r_ac,-0.5);
-	  vphi_ *= std::pow(r_gh/r_ac,-0.5);
-	  // rotate ghost velocity vector to sim frame
-	  if (std::cos(phi) > 0) { // x > 0
-              VelSphToCart(theta-beta_in, phi-gamma_in, vr_, vtheta_, vphi_, vx, vy, vz);
-	  }
-          else { // x < 0
-              VelSphToCart(theta+beta_in, phi-gamma_in, vr_, vtheta_, vphi_, vx, vy, vz);
-	  }
-	  RotateAroundY(vx, vy, vz, beta_in);
-      RotateAroundZ(vx, vy, vz, gamma_in);
-	  VelCartToSph(theta, phi, vx, vy, vz, vr_, vtheta_, vphi_); 
+				// extrapolate ghost cell values in midplane frame
+				vr_ *= std::pow(r_gh/r_ac,-0.5);
+				vtheta_ *= std::pow(r_gh/r_ac,-0.5);
+				vphi_ *= std::pow(r_gh/r_ac,-0.5);
 
-	  if (run_jiaru_type) {
-  	  // hold density to a fixed value
-	  // (we can change the vr, vtheta, and vphi variables bc they aren't needed anymore) 	  
-	      GetDenVelWarped(r_gh, theta, phi, W_in, 0.0, den_gh, vr, vtheta, vphi);
-              prim(IDN,k,j,il-i) = den_gh; 
-	  }
-	  else {
-              prim(IDN,k,j,il-i) = prim(IDN,k,j,il) * // den_gh;
-	         DenProfileCyl(r_gh,phi,z_gh)/DenProfileCyl(r_ac,phi,z_ac); // assume r~R
-	  }
-	  // vel = VelProfileCyl(rad,phi,z);
-          if (pmb->porb->orbital_advection_defined)
-            vel -= vK(pmb->porb, pco->x1v(il-i), pco->x2v(j), pco->x3v(k));
-          //prim(IM1,k,j,il-i) = prim(IM1,k,j,il) * std::pow(r_gh/r_ac,-0.5); // VrProfileCyl(r_gh,phi,z_gh);
-		// VrProfileCyl(r_gh,phi,z_gh)/VrProfileCyl(r_ac,phi,z_ac); // assume r~R
-	  prim(IM1,k,j,il-i) = vr_;
-          prim(IM2,k,j,il-i) = vtheta_; // vtheta * std::pow(r_gh/r_ac,-0.5); // 0.0;  // v_theta
-          prim(IM3,k,j,il-i) = vphi_; // vphi * std::pow(r_gh/r_ac,-0.5); // v_phi; assume r~R
-          if (NON_BAROTROPIC_EOS)
-            prim(IEN,k,j,il-i) = PoverR(rad, phi, z)*prim(IDN,k,j,il-i);
-        }
-      }
-    }
-  }
+				// rotate ghost velocity vector to sim frame
+                VelSphToCart(theta_, phi_, vr_, vtheta_, vphi_, vx, vy, vz);
+				RotateAroundY(vx, vy, vz, beta_in);
+				VelCartToSph(theta, phi, vx, vy, vz, vr_, vtheta_, vphi_);  
+	  		
+				if (fix_W_in) {
+					// hold density to a fixed value
+					// (we can change the vr, vtheta, and vphi variables bc they aren't needed anymore)
+					GetDenVelWarped(r_gh, theta, phi, W_in, 0.0, den_gh, vr, vtheta, vphi);
+					prim(IDN,k,j,il-i) = den_gh;
+				}
+				else { // extrapolate rho based on steady-state profile
+					prim(IDN,k,j,il-i) = prim(IDN,k,j,il) * // den_gh;
+					    DenProfileCyl(r_gh,phi,z_gh)/DenProfileCyl(r_ac,phi,z_ac); // assume r~R
+				}
+
+				prim(IM1,k,j,il-i) = vr_;
+				prim(IM2,k,j,il-i) = vtheta_;
+				prim(IM3,k,j,il-i) = vphi_;
+			} // end extrap_bcs if block
+			else { // analytic-based BCs	  
+				Real vr_ac, vtheta_ac, vphi_ac;
+                // m=0 components of ghost-cell v
+                Real vr0, vtheta0, vphi0;
+                // m=1 components of ghost-cell v
+                Real vr_gh1, vtheta_gh1, vphi_gh1;
+                
+                vr_ac = prim(IM1,k,j,il);
+                vtheta_ac = prim(IM2,k,j,il);
+                vphi_ac = prim(IM3,k,j,il);
+               
+                // below, vi0 is only the m=0 component of vi_gh
+                GetDenVelWarped(r_gh, theta, phi, beta_in, gamma_in, \
+                        den_gh, vr0, vtheta0, vphi0);
+                // Use Sigma(r_ac) to set rho(r_gh) analytically; due to
+                // mass pile-up in the outer disk and other effects, the inner
+                // disk's rho profile will be scaled to a "rho0" that can differ
+                // from the input file's rho0
+                // rho_0 = Sigma_0 / (cs * sqrt(2pi))
+                
+				Sig0_scaled = Sigma_in * std::pow(r0 / r_ac, -1.5);
+                rho0_scaled = Sig0_scaled / (std::sqrt(p0_over_r0) * std::sqrt(2*M_PI));
+                // edge case: on first timestep, Sigma_in=0, so
+                // just use the input file's rho0 initially
+                if (rho0_scaled == 0.0) {
+                   rho0_scaled = rho0;
+                }
+				// den_gh is scaled to the input file's rho0
+				prim(IDN,k,j,il-i) = (rho0_scaled/rho0) * den_gh;
+
+				// vel = VelProfileCyl(rad,phi,z);
+				if (pmb->porb->orbital_advection_defined)
+					vel -= vK(pmb->porb, pco->x1v(il-i), pco->x2v(j), pco->x3v(k));
+			
+                GetVgh1Warped(r_gh, r_ac, theta, phi, beta_in, gamma_in, 
+                    vr_ac, vtheta_ac, vphi_ac,
+                    vr_gh1, vtheta_gh1, vphi_gh1);
+                // G=constant inner BC 
+                prim(IM1,k,j,il-i) = vr0 + vr_gh1;
+                prim(IM2,k,j,il-i) = vtheta0 + vtheta_gh1; // 0.0; // v_theta
+                prim(IM3,k,j,il-i) = vphi0 + vphi_gh1;
+
+            } // end analytic BCs else block
+
+            if (NON_BAROTROPIC_EOS)
+                prim(IEN,k,j,il-i) = PoverR(rad, phi, z)*prim(IDN,k,j,il-i);
+        } // end i loop
+      } // end j loop
+    } // end k loop
+  } // end "else if spherical_polar" block
 }
 
 //----------------------------------------------------------------------------------------
@@ -1339,8 +1362,10 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
   Real den_gh, vr, vtheta, vphi; // used in spherical case
   Real vr_, vtheta_, vphi_; // velocity spherical components in disk/midplane frame
   Real vx, vy, vz; // (Cartesian) ghost velocity
+  Real vr_ac, vtheta_ac, vphi_ac; // spherical velocity in active cell
+  Real vr0, vtheta0, vphi0; // m=0 components of ghost-cell v
+  Real vr_gh1, vtheta_gh1, vphi_gh1; // m=1 components of ghost-cell v
   Real vK_gh; // Keplerian velocity in ghost cell
-  Real z_over_H; // z/H (used if coord sys is spherical)
   Real tau; // local damping timescale for wave-killing
   OrbitalVelocityFunc &vK = pmb->porb->OrbitalVelocity;
   if (std::strcmp(COORDINATE_SYSTEM, "cylindrical") == 0) {
@@ -1369,65 +1394,37 @@ void DiskOuterX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
       }
     }
   } else if (std::strcmp(COORDINATE_SYSTEM, "spherical_polar") == 0) {
+    r_ac = pco->x1v(iu);
     for (int k=kl; k<=ku; ++k) {
       phi = pco->x3v(k);
       for (int j=jl; j<=ju; ++j) {
         theta = pco->x2v(j);
 	
-	// set ghost cell values
-	for (int i=1; i<=ngh; ++i) {
-          //GetCylCoord(pco,rad_gh,phi,z_gh,iu+i,j,k);
-          r_ac = pco->x1v(iu); 
-          //rad_gh = std::sqrt(r_gh*r_gh - z_gh*z_gh);
-          r_gh = pco->x1v(iu+i);
-          // GetZfromL(r_gh, theta, phi, L_out, z_gh);
-	  //rad_gh = std::sqrt(r_gh*r_gh - z_gh*z_gh);
+        vr_ac = prim(IM1,k,j,iu);
+        vtheta_ac = prim(IM2,k,j,iu);
+        vphi_ac = prim(IM3,k,j,iu);
+        // set ghost cell values
+        for (int i=1; i<=ngh; ++i) {
+            r_gh = pco->x1v(iu+i);
 
-	  /* get ghost zone density  */
-	  // set gamma_out to 0
-          GetDenVelWarped(r_gh, theta, phi, W_out, 0.0, den_gh, vr, vtheta, vphi);
-	  prim(IDN,k,j,iu+i) = den_gh; // DenProfileCyl(rad_gh,phi,z_gh); //  hold the outer rho fixed
-	  
-          if (pmb->porb->orbital_advection_defined)
-            vel -= vK(pmb->porb, pco->x1v(iu+i), pco->x2v(j), pco->x3v(k));
-	  
-	  /* get ghost zone velocity */
-	  vr = prim(IM1,k,j,iu);
-	  vtheta = prim(IM2,k,j,iu);
-	  vphi = prim(IM3,k,j,iu);
-	  VelSphToCart(theta, phi, vr, vtheta, vphi, vx, vy, vz);
-	  // convert sim-frame active velocity to midplane-frame vel
-	  RotateAroundY(vx, vy, vz, -W_out);
-	  if (std::cos(phi) > 0) { // x > 0
-              // eg, theta=70 deg rotated by -10 deg goes to theta=60 deg
-	      VelCartToSph(theta-W_out, phi, vx, vy, vz, vr_, vtheta_, vphi_);
-	  }
-	  else { // x < 0
-	      VelCartToSph(theta+W_out, phi, vx, vy, vz, vr_, vtheta_, vphi_);
-          } 
-	  // extrapolate ghost cell values in midplane frame
-	  vr_ *= std::pow(r_gh/r_ac,-0.5);
-          vtheta_ *= std::pow(r_gh/r_ac,-0.5);
-	  vphi_ *= std::pow(r_gh/r_ac,-0.5);
-	  // convert midplane-frame ghost vel back to sim frame
-	  if (std::cos(phi) > 0) { // x > 0
-              VelSphToCart(theta-W_out, phi, vr_, vtheta_, vphi_, vx, vy, vz);
-	  }
-          else { // x < 0
-              VelSphToCart(theta+W_out, phi, vr_, vtheta_, vphi_, vx, vy, vz);
-	  }
-	  RotateAroundY(vx, vy, vz, W_out, 0.0);
-	  VelCartToSph(theta, phi, vx, vy, vz, vr_, vtheta_, vphi_); 
+            /* get ghost zone density  */
+            // below, vr is only the m=0 component of vr_gh, and gamma_out=0.0
+            GetDenVelWarped(r_gh, theta, phi, W_out, 0.0, den_gh, vr0, vtheta0, vphi0);
+            prim(IDN,k,j,iu+i) = den_gh;
+	        
+            GetVgh1Warped(r_gh, r_ac, theta, phi, W_out, 0.0, 
+                vr_ac, vtheta_ac, vphi_ac,
+                vr_gh1, vtheta_gh1, vphi_gh1);
+          
+            prim(IM1,k,j,iu+i) = vr0 + vr_gh1;
+            prim(IM2,k,j,iu+i) = vtheta0 + vtheta_gh1; // 0.0; // v_theta
+            prim(IM3,k,j,iu+i) = vphi0 + vphi_gh1; // VelProfileCyl(rad_gh,phi,z_gh); // v_phi
+            
+            if (pmb->porb->orbital_advection_defined)
+                vel -= vK(pmb->porb, pco->x1v(iu+i), pco->x2v(j), pco->x3v(k));
 
-	  prim(IM1,k,j,iu+i) = vr_;
-	  prim(IM2,k,j,iu+i) = vtheta_;
-	  prim(IM3,k,j,iu+i) = vphi_;
-	  // v_r determined by steady-state accretion, not GetDenVelTilted
-          //prim(IM1,k,j,iu+i) = VrProfileCyl(r_gh,phi,z_gh); // prim(IM1,k,j,iu) * std::pow(r_gh/r_ac,0.5); // v_r; assume R~r
-	  //prim(IM2,k,j,iu+i) = vtheta; // 0.0; // v_theta
-          //prim(IM3,k,j,iu+i) = vphi; // VelProfileCyl(rad_gh,phi,z_gh); // v_phi
-          if (NON_BAROTROPIC_EOS)
-            prim(IEN,k,j,iu+i) = PoverR(rad, phi, z)*prim(IDN,k,j,iu+i);
+            if (NON_BAROTROPIC_EOS)
+                prim(IEN,k,j,iu+i) = PoverR(rad, phi, z)*prim(IDN,k,j,iu+i);
         } // end i loop
       } // end j loop 
     } // end k loop
