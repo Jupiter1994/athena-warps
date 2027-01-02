@@ -88,21 +88,21 @@ xi_2        = 0.0
 
 ## Inner and outer disk inclinations
 fix_W_in = false # true
-W_in = 0.0 # only used if fix_W_in is true
+W_in = 0.1
 W_out       = 0.1 # 0.033 # 0.04 # 0. # note: I rotate disk around the y-axis in +z direction
+init_beta_profile = flat-W # initialize disk with W(R)=constant
 
 ## Shakura-Sunyaev viscosity parameter
 # alpha_0 = 0.001
 alpha_const = 0.01 # 0.019 # 0.2 # 0.05
 
 ## params for custom initial gap profile
-gap_file = "gap_Profile_q1x3a1x2.dat"
+gap_file = gap_Profile_q1x3a1x2.dat
 use_gap = true
 
 ## custom boolean parameters
 extrap_bcs = false
 use_jiaru_gap = false
-init_beta_profile = "flat-W" # initialize disk with W(R)=constant
 
 ## params for "basic" gap profile
 R_gap = 1.0 # center of gap

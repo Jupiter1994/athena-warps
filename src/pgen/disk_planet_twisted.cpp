@@ -219,8 +219,9 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   L_out[0] = std::sin(W_out);
   L_out[2] = std::cos(W_out);
 
-  gap_file  = pin->GetOrAddString("problem", "gap_profile_file", "gap_Profile.dat");
+  gap_file  = pin->GetOrAddString("problem", "gap_file", "gap_Profile_q1x3a1x2.dat");
   use_gap = pin->GetOrAddBoolean("problem", "use_gap", false);
+  Load_gap_Table(gap_file);
 
   extrap_bcs = pin->GetOrAddBoolean("problem", "extrap_bcs", false);
   use_jiaru_gap = pin->GetOrAddBoolean("problem", "use_jiaru_gap", false);
@@ -309,8 +310,6 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
   Real beta_r; // the initial tilt at arbitrary radius r
   Real gamma(0.0); // set initial twist to 0 at all r
 
-  Load_gap_Table(gap_file);
-
   OrbitalVelocityFunc &vK = porb->OrbitalVelocity;
   //  Initialize density and momenta
   for (int k=ks; k<=ke; ++k) {
@@ -321,13 +320,10 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
         r = pcoord->x1v(i);
         
         /* set tilt at this radius */
-        // flat plate with constant W(r)
-        if (init_beta_profile.compare("flat-W") == 0)
-            beta_r = W_out;
         // linear W(r)
         if (init_beta_profile.compare("linear-W") == 0)
             beta_r = (W_out-W_in)/(r_out-r_in) * (r-r_in) + W_in;
-        else // default: flat W
+        else // default: flat plate/constant W(r)
             beta_r = W_out; 
         // get background values of density and velocity
         GetDenVelWarped(r, theta, phi, beta_r, gamma, den, vr, vtheta, vphi);
@@ -1221,7 +1217,7 @@ void DiskInnerX1(MeshBlock *pmb,Coordinates *pco, AthenaArray<Real> &prim, FaceF
     static bool restored = false;
     if (!restored) {
         Mesh *pm = pmb->pmy_mesh;
-        // L_{in,x} = 0.0 iff this is a fresh start (ie not a restart)
+        // Sigma_in = 0.0 iff this is a fresh start (ie not a restart)
         if (pm->ruser_mesh_data[0](0) > 0.0) {
             Sigma_in = pm->ruser_mesh_data[0](0);
             for (int n=0; n<3; ++n) L_in[n] = pm->ruser_mesh_data[1](n);
